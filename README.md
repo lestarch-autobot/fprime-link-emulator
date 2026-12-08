@@ -26,7 +26,7 @@ the ground system. Neither flight nor ground code changes; only a port number do
 - A timestamped JSON-lines log of every forward, drop, corruption and window change, and
   counters per direction and per packet type.
 - Works on the raw TCP byte stream by default. Optional frame awareness for F Prime and
-  CCSDS TM/TC framing adds whole-frame faults, per-packet-type counters and faults
+  CCSDS TM framing adds whole-frame faults, per-packet-type counters and faults
   targeted by packet type.
 
 The emulator is TCP only. Design and requirements: [docs/sdd.md](docs/sdd.md).
@@ -35,9 +35,12 @@ The emulator is TCP only. Design and requirements: [docs/sdd.md](docs/sdd.md).
 
 ```
 pip install git+https://github.com/lestarch-autobot/fprime-link-emulator
+pip install "fprime-link-emulator[framing] @ git+https://github.com/lestarch-autobot/fprime-link-emulator"
 ```
 
-Python 3.10 or newer; the only dependency is PyYAML.
+Python 3.10 or newer. The first line is enough for raw mode and needs only PyYAML. The
+second adds `fprime-gds`, which the frame-aware modes and packet-type names require: all
+frame and packet handling is done by the `fprime-gds` framing classes, not by this tool.
 
 ## Quick start
 
@@ -61,7 +64,7 @@ whole frame, and names packet types in counters, the log and `target_types`.
 | `--mode` | Use |
 |---|---|
 | `raw` (default) | Any TCP stream |
-| `ccsds` | `ComCcsds` subtopology (the `Ref` deployment): TM frames down, TC frames up |
+| `ccsds` | `ComCcsds` subtopology (the `Ref` deployment): TM frames down; the uplink is shaped raw, because `fprime-gds` has no TC deframer |
 | `fprime` | `ComFprime` subtopology: F Prime protocol frames |
 
 A frame-aware mode that does not match the link still forwards every byte; data is merely
@@ -157,8 +160,13 @@ Per-direction settings (`uplink`, `downlink`):
 A unit is a chunk of `raw_unit_bytes` (1024) in raw mode, and one frame in the frame-aware
 modes. `target_types` needs a frame-aware mode.
 
-Packet types are those of `ComCfg.Apid`: `COMMAND`, `TELEM`, `LOG`, `FILE`,
-`PACKETIZED_TLM`, `DP`, `IDLE`, `PARAM`, `HAND`, `UNKNOWN`, or a number. A CCSDS TM frame
+Packet types are those `fprime-gds` knows for `ComCfg.Apid`, or a number. Without a
+dictionary these are `COMMAND`, `TELEM`, `LOG`, `FILE`, `PACKETIZED_TLM`, `IDLE`, `HAND`
+and `UNKNOWN`; `--dictionary <deployment dictionary JSON>` (or `dictionary:` in the
+configuration file) loads the types and descriptor width of the deployment. `fprime-gds`
+accepts F Prime frames with payloads below 4096 bytes and drops idle packets, so larger
+frames count as `UNFRAMED` and idle packets are not counted. A TM packet spanning frames
+is counted with the frame that completes it. A CCSDS TM frame
 usually carries several packets: it is counted under each type, and a targeted fault hits
 the whole frame, so dropping `TELEM` frames also loses the events that share them.
 
@@ -224,9 +232,9 @@ Measured on a 8-core x86-64 Linux VM, Python 3.12:
 
 | Mode | Frame bytes | Event log | Mbit/s | Frames/s |
 |---|---|---|---|---|
-| raw | 1024 | off | 1233 | 151 000 |
+| raw | 1024 | off | 1203 | 147 000 |
 | raw | 1024 | on | 608 | 74 000 |
-| fprime | 1024 | off | 814 | 99 000 |
+| fprime | 1024 | off | 462 | 56 000 |
 | fprime | 1024 | on | 481 | 59 000 |
 | fprime | 128 | off | 125 | 122 000 |
 | fprime | 128 | on | 68 | 66 000 |

@@ -5,8 +5,8 @@ from __future__ import annotations
 from collections import defaultdict
 from typing import Any
 
-from .config import packet_type_name
 from .framing import FRAME, Unit
+from .gds import packet_type_name
 
 COUNTERS = (
     "rx_bytes",

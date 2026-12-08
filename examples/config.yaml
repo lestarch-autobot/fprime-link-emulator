@@ -11,7 +11,7 @@ ground: {mode: connect, host: 127.0.0.1, port: 50000}
 control: {host: 127.0.0.1, port: 50100}
 
 # "raw" (default): any TCP byte stream; "fprime": F Prime protocol frames (ComFprime);
-# "ccsds": TM/TC transfer frames (ComCcsds, the Ref deployment)
+# "ccsds": TM transfer frames down, raw uplink (ComCcsds, the Ref deployment)
 mode: fprime
 seed: 42              # seeds drops, corruption, jitter and schedule randomization
 
@@ -43,12 +43,12 @@ log_file: link-emulator-events.jsonl   # null disables the event log
 log_forwards: true                     # false: do not log each forwarded frame
 
 buffer_limit_bytes: 1048576   # per direction; reading stops (TCP back-pressure) when full
-max_frame_size: 65536         # larger F Prime length fields are treated as not a frame
 raw_unit_bytes: 1024          # bytes outside frames are shaped in units of this size
-descriptor_bytes: 2           # width of the F Prime packet descriptor (ComCfg.Apid)
-verify_crc: true              # only a frame with a valid CRC counts as a frame
+# dictionary: build-artifacts/Linux/Ref/dict/RefTopologyDictionary.json
+#                             # frame-aware modes: packet types of the deployment
 tm_frame_size: 1024           # ccsds mode: ComCfg.TmFrameFixedSize
 spacecraft_id: 0x44           # ccsds mode: ComCfg.SpacecraftId
+virtual_channel_id: 1         # ccsds mode: virtual channel of the TM frames
 frame_timeout_s: 1.0          # an incomplete frame is passed on as-is after this long
 reconnect_interval_s: 1.0     # retry period of a "connect" endpoint
 propagate_close: false        # true: when one side disconnects, disconnect the other

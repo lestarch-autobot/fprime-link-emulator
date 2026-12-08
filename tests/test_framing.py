@@ -1,31 +1,26 @@
 import struct
 
+import pytest
+
+from fprime_link_emulator import gds
+from fprime_link_emulator.errors import ConfigError
 from fprime_link_emulator.framing import (
     FRAME,
     RAW,
-    START_WORD,
     UNFRAMED,
     FprimeDeframer,
     RawUnitizer,
-    TcDeframer,
     TmDeframer,
+)
+from frames import (
+    FHP_NO_PACKET_START,
     build_frame,
     build_space_packet,
-    build_tc_frame,
     build_tm_frame,
-    crc16,
 )
+from frames import fprime_frame as frame
 
-
-def frame(ptype: int, body: bytes = b"abc") -> bytes:
-    return build_frame(struct.pack(">H", ptype) + body)
-
-
-def test_build_frame_layout():
-    data = build_frame(b"\x00\x01xy")
-    assert data[:4] == START_WORD
-    assert struct.unpack(">I", data[4:8])[0] == 4
-    assert len(data) == 8 + 4 + 4
+START_WORD = b"\xde\xad\xbe\xef"
 
 
 def test_raw_unitizer_one_unit_per_chunk():
@@ -56,7 +51,11 @@ def test_split_frame_byte_by_byte():
 
 def test_unframed_between_frames_preserves_bytes():
     stream = b"junk" + frame(1) + b"more" + frame(2) + b"tail"
-    units = FprimeDeframer().feed(stream, 0.0)
+    deframer = FprimeDeframer()
+    units = deframer.feed(stream, 0.0)
+    # fprime-gds keeps the short tail until it could tell whether a frame starts there
+    assert [u.kind for u in units] == [UNFRAMED, FRAME, UNFRAMED, FRAME]
+    units += deframer.flush_all()
     assert [u.kind for u in units] == [UNFRAMED, FRAME, UNFRAMED, FRAME, UNFRAMED]
     assert b"".join(u.data for u in units) == stream
 
@@ -70,25 +69,19 @@ def test_bad_crc_is_unframed_and_stream_is_preserved():
     assert b"".join(u.data for u in units) == stream
 
 
-def test_bad_crc_accepted_when_verification_off():
-    bad = bytearray(frame(1))
-    bad[-1] ^= 0xFF
-    units = FprimeDeframer(verify_crc=False).feed(bytes(bad), 0.0)
-    assert [u.kind for u in units] == [FRAME]
-
-
-def test_oversized_length_is_unframed():
-    stream = START_WORD + struct.pack(">I", 1000) + b"zz" + frame(1)
-    units = FprimeDeframer(max_frame_size=100).feed(stream, 0.0)
+def test_length_beyond_the_fprime_gds_limit_is_unframed():
+    stream = START_WORD + struct.pack(">I", 4096) + b"zz" + frame(1)
+    units = FprimeDeframer().feed(stream, 0.0)
     assert [u.kind for u in units] == [UNFRAMED, FRAME]
     assert b"".join(u.data for u in units) == stream
 
 
-def test_partial_start_word_is_kept_then_completed():
+def test_garbage_before_a_split_frame():
     deframer = FprimeDeframer()
     data = frame(1)
-    assert [u.data for u in deframer.feed(b"ab" + data[:2], 0.0)] == [b"ab"]
-    assert [u.kind for u in deframer.feed(data[2:], 0.0)] == [FRAME]
+    units = deframer.feed(b"ab" + data[:2], 0.0)
+    units += deframer.feed(data[2:], 0.0)
+    assert [(u.kind, u.data) for u in units] == [(UNFRAMED, b"ab"), (FRAME, data)]
 
 
 def test_stale_partial_frame_is_flushed_after_timeout():
@@ -97,19 +90,15 @@ def test_stale_partial_frame_is_flushed_after_timeout():
     assert deframer.feed(partial, 0.0) == []
     assert deframer.flush_stale(0.5) == []
     units = deframer.flush_stale(1.0)
-    assert b"".join(u.data for u in units) == partial
-    assert all(u.kind == UNFRAMED for u in units)
+    assert [(u.kind, u.data) for u in units] == [(UNFRAMED, partial)]
     assert deframer.pending_bytes == 0
 
 
-def test_stale_flush_recovers_frame_hidden_behind_false_start():
-    deframer = FprimeDeframer(frame_timeout_s=1.0, max_frame_size=1 << 20)
-    good = frame(1)
-    stream = START_WORD + struct.pack(">I", 5000) + good
-    assert deframer.feed(stream, 0.0) == []
-    units = deframer.flush_stale(2.0)
-    assert [u.kind for u in units] == [UNFRAMED, FRAME]
-    assert b"".join(u.data for u in units) == stream
+def test_frames_continue_after_a_stale_flush():
+    deframer = FprimeDeframer(frame_timeout_s=1.0)
+    deframer.feed(START_WORD + struct.pack(">I", 3000), 0.0)
+    deframer.flush_stale(2.0)
+    assert [u.kind for u in deframer.feed(frame(1), 2.0)] == [FRAME]
 
 
 def test_touch_restarts_stale_timer():
@@ -124,39 +113,38 @@ def test_short_payload_has_no_type():
     assert [(u.kind, u.types) for u in units] == [(FRAME, ())]
 
 
+def test_large_garbage_is_preserved():
+    stream = bytes(range(256)) * 64
+    deframer = FprimeDeframer()
+    units = deframer.feed(stream, 0.0) + deframer.flush_all()
+    assert {u.kind for u in units} == {UNFRAMED}
+    assert b"".join(u.data for u in units) == stream
+
+
 # ---- CCSDS ------------------------------------------------------------------------
 
 
-def tm(*apids: int, size: int = 128) -> bytes:
-    return build_tm_frame(
-        b"".join(build_space_packet(apid, b"data") for apid in apids), frame_size=size
-    )
-
-
-def tc(apid: int = 0, data: bytes = b"\x00\x00\x00\x01") -> bytes:
-    return build_tc_frame(build_space_packet(apid, data))
-
-
-def test_crc16_is_ccitt_false():
-    assert crc16(b"123456789") == 0x29B1
+def tm(*apids: int, size: int = 128, **header) -> bytes:
+    packets = b"".join(build_space_packet(apid, b"data") for apid in apids)
+    return build_tm_frame(packets, frame_size=size, **header)
 
 
 def test_tm_frames_report_every_packet_type():
     deframer = TmDeframer(frame_size=128)
-    units = deframer.feed(tm(1, 2, 1) + tm(2), 0.0)
+    units = deframer.feed(tm(1, 2, 1) + tm(2, count=1), 0.0)
     assert [u.kind for u in units] == [FRAME, FRAME]
-    assert units[0].types == (1, 2, 1, 0x7FF)
-    assert units[1].types == (2, 0x7FF)
+    # fprime-gds drops idle packets
+    assert [u.types for u in units] == [(1, 2, 1), (2,)]
     assert all(len(u.data) == 128 for u in units)
 
 
 def test_tm_frames_split_arbitrarily():
     deframer = TmDeframer(frame_size=128)
-    stream = tm(1) + tm(2) + tm(3)
+    stream = tm(1) + tm(2, count=1) + tm(3, count=2)
     units = []
     for index in range(0, len(stream), 37):
         units += deframer.feed(stream[index : index + 37], 0.0)
-    assert [u.types[0] for u in units] == [1, 2, 3]
+    assert [u.types for u in units] == [(1,), (2,), (3,)]
     assert b"".join(u.data for u in units) == stream
 
 
@@ -171,17 +159,28 @@ def test_tm_resynchronises_after_garbage_and_bad_crc():
     assert len(units[2].data) == 128
 
 
-def test_tm_other_spacecraft_is_unframed():
-    deframer = TmDeframer(frame_size=128, spacecraft_id=0x55)
-    assert [u.kind for u in deframer.feed(tm(1), 0.0)] == [UNFRAMED]
+@pytest.mark.parametrize("ids", [{"spacecraft_id": 0x55}, {"virtual_channel_id": 2}])
+def test_tm_other_spacecraft_or_channel_is_unframed(ids):
+    deframer = TmDeframer(frame_size=128, **ids)
+    units = deframer.feed(tm(1), 0.0) + deframer.flush_all()
+    assert {u.kind for u in units} == {UNFRAMED}
+    assert b"".join(u.data for u in units) == tm(1)
 
 
 def test_tm_frame_without_packet_start_has_no_types():
-    frame_bytes = bytearray(tm(1))
-    frame_bytes[4:6] = struct.pack(">H", 0x4000 | 0x7FF)
-    frame_bytes[-2:] = struct.pack(">H", crc16(bytes(frame_bytes[:-2])))
-    units = TmDeframer(frame_size=128).feed(bytes(frame_bytes), 0.0)
+    units = TmDeframer(frame_size=128).feed(tm(1, first_header=FHP_NO_PACKET_START), 0.0)
     assert [(u.kind, u.types) for u in units] == [(FRAME, ())]
+
+
+def test_tm_packet_spanning_frames_counts_with_the_frame_completing_it():
+    packet = build_space_packet(3, bytes(150))
+    first = build_tm_frame(packet[:120], frame_size=128)
+    rest = packet[120:]
+    second = build_tm_frame(
+        rest + build_space_packet(1, b"data"), frame_size=128, count=1, first_header=len(rest)
+    )
+    units = TmDeframer(frame_size=128).feed(first + second, 0.0)
+    assert [(u.kind, u.types) for u in units] == [(FRAME, ()), (FRAME, (3, 1))]
 
 
 def test_tm_partial_frame_flushes_when_stale_or_closed():
@@ -189,43 +188,29 @@ def test_tm_partial_frame_flushes_when_stale_or_closed():
     partial = tm(1)[:100]
     assert deframer.feed(partial, 0.0) == []
     assert deframer.pending_bytes == 100
-    units = deframer.flush_all()
+    assert deframer.flush_stale(0.5) == []
+    units = deframer.flush_stale(1.5)
     assert [(u.kind, u.data) for u in units] == [(UNFRAMED, partial)]
     assert deframer.pending_bytes == 0
 
 
-def test_tc_frames_and_keepalive_text():
-    stream = b"sitting well" + tc(0) + tc(3, b"file-uplink-data") + b"sitting well"
-    deframer = TcDeframer(frame_timeout_s=1.0)
-    units = deframer.feed(stream, 0.0)
-    units += deframer.flush_all()
-    # The last byte waits for a second one before it can be ruled out as a frame start
-    assert [u.types for u in units if u.kind == FRAME] == [(0,), (3,)]
-    assert [u.data for u in units if u.kind == UNFRAMED] == [b"sitting well", b"sitting wel", b"l"]
-    assert b"".join(u.data for u in units) == stream
+# ---- fprime-gds seam --------------------------------------------------------------
 
 
-def test_tc_bad_crc_is_unframed():
-    bad = bytearray(tc())
-    bad[-1] ^= 0xFF
-    deframer = TcDeframer()
-    units = deframer.feed(bytes(bad) + tc(), 0.0)
-    assert [u.kind for u in units] == [UNFRAMED, FRAME]
-    assert b"".join(u.data for u in units) == bytes(bad) + tc()
+def test_packet_type_names_come_from_fprime_gds():
+    names = gds.packet_types()
+    assert (names["COMMAND"], names["TELEM"], names["LOG"]) == (0, 1, 2)
+    assert gds.packet_type_name(1) == "TELEM"
+    assert gds.packet_type_name(0x321) == "0x321"
 
 
-def test_tc_split_byte_by_byte():
-    deframer = TcDeframer()
-    units = []
-    for byte in tc() + tc(3):
-        units += deframer.feed(bytes([byte]), 0.0)
-    assert [u.types for u in units] == [(0,), (3,)]
+def test_missing_fprime_gds_is_a_configuration_error(monkeypatch):
+    import importlib
 
+    def missing(name):
+        raise ImportError(name)
 
-def test_flush_all_recovers_frames_behind_a_false_start():
-    deframer = FprimeDeframer(max_frame_size=1 << 20)
-    stream = START_WORD + struct.pack(">I", 5000) + frame(1) + frame(2)[:9]
-    assert deframer.feed(stream, 0.0) == []
-    units = deframer.flush_all()
-    assert [u.kind for u in units] == [UNFRAMED, FRAME, UNFRAMED]
-    assert b"".join(u.data for u in units) == stream
+    monkeypatch.setattr(importlib, "import_module", missing)
+    with pytest.raises(ConfigError, match="fprime-gds"):
+        FprimeDeframer()
+    assert gds.packet_type_name(1) == "0x1"

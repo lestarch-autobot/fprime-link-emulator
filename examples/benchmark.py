@@ -17,7 +17,7 @@ import subprocess
 import sys
 import time
 
-from fprime_link_emulator.framing import build_frame
+from fprime_gds.common.communication.framing import FpFramerDeframer
 
 HOST = "127.0.0.1"
 
@@ -53,7 +53,9 @@ async def measure(mode: str, frame_size: int, seconds: float, log_forwards: bool
                 break
             except OSError:
                 await asyncio.sleep(0.05)
-        block = build_frame(struct.pack(">H", 1) + bytes(frame_size - 14)) * (65536 // frame_size)
+        block = FpFramerDeframer().frame(struct.pack(">H", 1) + bytes(frame_size - 14)) * (
+            65536 // frame_size
+        )
         start = time.monotonic()
         while time.monotonic() - start < seconds:
             writer.write(block)

@@ -2,7 +2,6 @@
 
 import asyncio
 import json
-import struct
 import time
 
 import pytest
@@ -13,19 +12,11 @@ from fprime_link_emulator.config import (
     EmulatorConfig,
     EndpointConfig,
 )
-from fprime_link_emulator.framing import (
-    build_frame,
-    build_space_packet,
-    build_tc_frame,
-    build_tm_frame,
-)
 from fprime_link_emulator.proxy import LinkEmulator
+from frames import build_space_packet, build_tc_frame, build_tm_frame
+from frames import fprime_frame as frame
 
 HOST = "127.0.0.1"
-
-
-def frame(ptype: int, body: bytes = b"abc") -> bytes:
-    return build_frame(struct.pack(">H", ptype) + body)
 
 
 def make_config(tmp_path, **overrides) -> EmulatorConfig:
@@ -317,12 +308,14 @@ def test_fprime_mode_targets_packet_type_and_reports_per_type(tmp_path):
     run(body())
 
 
-def test_ccsds_mode_counts_tm_down_and_tc_up(tmp_path):
+def test_ccsds_mode_counts_tm_down_and_passes_tc_up(tmp_path):
     async def body():
         async with Link(make_config(tmp_path, mode="ccsds", tm_frame_size=128)) as link:
             down = b"".join(
-                build_tm_frame(build_space_packet(1, b"t") + build_space_packet(2, b"e"), 128)
-                for _ in range(10)
+                build_tm_frame(
+                    build_space_packet(1, b"t") + build_space_packet(2, b"e"), 128, count=count
+                )
+                for count in range(10)
             )
             up = b"sitting well" + build_tc_frame(build_space_packet(0, b"noop"))
             link.fsw[1].write(down)
@@ -333,8 +326,8 @@ def test_ccsds_mode_counts_tm_down_and_tc_up(tmp_path):
             by_type = status["downlink"]["counters"]["by_type"]
             assert by_type["TELEM"]["forwarded"] == by_type["LOG"]["forwarded"] == 10
             assert status["downlink"]["counters"]["forwarded_units"] == 10
-            assert status["uplink"]["counters"]["by_type"]["COMMAND"]["forwarded"] == 1
-            assert status["uplink"]["counters"]["by_type"]["UNFRAMED"]["forwarded"] == 1
+            # fprime-gds has no TC deframer, so the uplink is shaped as a raw stream
+            assert list(status["uplink"]["counters"]["by_type"]) == ["RAW"]
 
     run(body())
 

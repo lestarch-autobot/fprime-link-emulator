@@ -12,7 +12,8 @@ license = { text = "Apache-2.0" }
 dependencies = ["PyYAML>=6.0"]
 
 [project.optional-dependencies]
-dev = ["pytest>=7", "ruff>=0.4"]
+framing = ["fprime-gds>=4.1.0"]
+dev = ["pytest>=7", "ruff>=0.4", "fprime-gds>=4.1.0"]
 
 [project.scripts]
 fprime-link-emulator = "fprime_link_emulator.cli:main"
@@ -23,6 +24,7 @@ where = ["src"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
+pythonpath = ["tests"]
 
 [tool.ruff]
 line-length = 100

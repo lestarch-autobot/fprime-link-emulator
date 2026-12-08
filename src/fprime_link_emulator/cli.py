@@ -10,7 +10,7 @@ import signal
 import socket
 import sys
 
-from . import __version__
+from . import __version__, gds
 from .config import (
     LINK_MODES,
     ConfigError,
@@ -42,6 +42,9 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--mode", choices=LINK_MODES, help="raw TCP stream, or frame aware (default raw)"
     )
+    parser.add_argument(
+        "--dictionary", help="deployment dictionary JSON, for packet types of frame-aware modes"
+    )
     parser.add_argument("--seed", help="random seed")
     parser.add_argument(
         "--control", metavar="HOST:PORT|unix:PATH|off", help=f"control channel ({DEFAULT_CONTROL})"
@@ -59,7 +62,11 @@ def _parser() -> argparse.ArgumentParser:
 
 
 def build_config(args: argparse.Namespace) -> EmulatorConfig:
+    if args.dictionary:
+        gds.load_dictionary(args.dictionary)
     config = load_config(args.config) if args.config else EmulatorConfig()
+    if args.dictionary:
+        config.dictionary = args.dictionary
     if args.flight:
         config.flight = EndpointConfig.from_text("--flight", args.flight)
     if args.ground:

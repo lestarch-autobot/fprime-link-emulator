@@ -10,35 +10,14 @@ from typing import Any
 
 import yaml
 
-DIRECTIONS = ("uplink", "downlink")
+from . import gds
+from .errors import ConfigError
 
-# ComCfg.Apid in nasa/fprime default/config/ComCfg.fpp
-PACKET_TYPES = {
-    "COMMAND": 0x00,
-    "TELEM": 0x01,
-    "LOG": 0x02,
-    "FILE": 0x03,
-    "PACKETIZED_TLM": 0x04,
-    "DP": 0x05,
-    "IDLE": 0x06,
-    "PARAM": 0x07,
-    "HAND": 0xFE,
-    "UNKNOWN": 0xFF,
-    "SPP_IDLE": 0x7FF,
-}
-PACKET_TYPE_NAMES = {value: name for name, value in PACKET_TYPES.items()}
+DIRECTIONS = ("uplink", "downlink")
 
 CLOSED_ACTIONS = ("discard", "hold")
 LINK_MODES = ("fprime", "ccsds", "raw")
 ENDPOINT_MODES = ("listen", "connect")
-
-
-class ConfigError(ValueError):
-    """A configuration value or command argument is invalid."""
-
-
-def packet_type_name(ptype: int) -> str:
-    return PACKET_TYPE_NAMES.get(ptype, f"0x{ptype:X}")
 
 
 def _number(key: str, value: Any, low: float, high: float = math.inf) -> float:
@@ -93,16 +72,16 @@ def _packet_types(key: str, value: Any) -> tuple[int, ...]:
         raise ConfigError(f"{key}: expected a list of packet types, got {value!r}")
     result = []
     for item in items:
-        if isinstance(item, str) and item.strip().upper() in PACKET_TYPES:
-            ptype = PACKET_TYPES[item.strip().upper()]
-        else:
-            try:
-                ptype = _integer(key, item.strip() if isinstance(item, str) else item, 0)
-            except ConfigError:
-                names = ", ".join(PACKET_TYPES)
+        try:
+            ptype = _integer(key, item.strip() if isinstance(item, str) else item, 0)
+        except ConfigError:
+            names = gds.packet_types()
+            name = item.strip().upper() if isinstance(item, str) else None
+            if name not in names:
                 raise ConfigError(
-                    f"{key}: {item!r} is not a packet type ({names}) or a number"
+                    f"{key}: {item!r} is not a packet type ({', '.join(names)}) or a number"
                 ) from None
+            ptype = names[name]
         if ptype not in result:
             result.append(ptype)
     return tuple(result)
@@ -151,7 +130,7 @@ class DirectionSettings:
 
     def as_dict(self) -> dict[str, Any]:
         result = {key: getattr(self, key) for key in SETTING_KEYS}
-        result["target_types"] = [packet_type_name(ptype) for ptype in self.target_types]
+        result["target_types"] = [gds.packet_type_name(ptype) for ptype in self.target_types]
         return result
 
     @classmethod
@@ -232,12 +211,11 @@ class EmulatorConfig:
     uplink: DirectionSettings = field(default_factory=DirectionSettings)
     downlink: DirectionSettings = field(default_factory=DirectionSettings)
     buffer_limit_bytes: int = 1 << 20
-    max_frame_size: int = 65536
     raw_unit_bytes: int = 1024
     tm_frame_size: int = 1024
     spacecraft_id: int = 0x44
-    descriptor_bytes: int = 2
-    verify_crc: bool = True
+    virtual_channel_id: int = 1
+    dictionary: str | None = None
     frame_timeout_s: float = 1.0
     reconnect_interval_s: float = 1.0
     propagate_close: bool = False
@@ -251,6 +229,10 @@ class EmulatorConfig:
         data = _mapping("configuration", data)
         _reject_unknown("configuration", data, tuple(f.name for f in fields(cls)))
         config = cls()
+        # First, so that packet-type names below are those of the dictionary
+        if data.get("dictionary") is not None:
+            config.dictionary = _string("dictionary", data["dictionary"])
+            gds.load_dictionary(config.dictionary)
         if "flight" in data:
             config.flight = EndpointConfig.from_dict("flight", data["flight"], config.flight)
         if "ground" in data:
@@ -266,11 +248,10 @@ class EmulatorConfig:
             config.seed = _integer("seed", data["seed"], 0)
         for key, low, high in (
             ("buffer_limit_bytes", 1, None),
-            ("max_frame_size", 1, 0xFFFFFFFF),
             ("raw_unit_bytes", 1, None),
             ("tm_frame_size", 16, 65536),
             ("spacecraft_id", 0, 0x3FF),
-            ("descriptor_bytes", 1, 4),
+            ("virtual_channel_id", 0, 7),
         ):
             if key in data:
                 setattr(config, key, _integer(key, data[key], low, high))
@@ -280,7 +261,7 @@ class EmulatorConfig:
             config.reconnect_interval_s = _number(
                 "reconnect_interval_s", data["reconnect_interval_s"], 0.01
             )
-        for key in ("verify_crc", "propagate_close", "log_forwards"):
+        for key in ("propagate_close", "log_forwards"):
             if key in data:
                 setattr(config, key, _boolean(key, data[key]))
         for key in ("log_file", "schedule_file"):

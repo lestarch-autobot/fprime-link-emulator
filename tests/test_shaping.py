@@ -1,24 +1,14 @@
 import io
 import json
-import struct
 
 import pytest
 
 from fprime_link_emulator.config import DirectionSettings
 from fprime_link_emulator.eventlog import EventLog
-from fprime_link_emulator.framing import (
-    FprimeDeframer,
-    RawUnitizer,
-    TmDeframer,
-    build_frame,
-    build_space_packet,
-    build_tm_frame,
-)
+from fprime_link_emulator.framing import FprimeDeframer, RawUnitizer, TmDeframer
 from fprime_link_emulator.shaping import DirectionShaper, TokenBucket, flip_bits
-
-
-def frame(ptype: int, body: bytes = b"abc") -> bytes:
-    return build_frame(struct.pack(">H", ptype) + body)
+from frames import build_space_packet, build_tm_frame
+from frames import fprime_frame as frame
 
 
 def shaper(mode="raw", seed=0, limit=1 << 20, log=None, **settings):
@@ -276,7 +266,7 @@ def test_bytes_outside_frames_are_cut_into_bounded_units():
 
 def test_frames_are_never_cut():
     s = shaper(mode="fprime")
-    big = frame(1, bytes(5000))
+    big = frame(1, bytes(4000))
     s.ingest(big, 0.0)
     assert s.stats.counters["rx_units"] == 1
     assert drain(s, 0.0) == big

@@ -7,7 +7,7 @@ from typing import Any
 from . import __version__
 from .config import DIRECTIONS, EmulatorConfig, load_document
 from .eventlog import EventLog
-from .framing import FprimeDeframer, RawUnitizer, TcDeframer, TmDeframer
+from .framing import FprimeDeframer, RawUnitizer, TmDeframer
 from .schedule import WindowController, WindowSchedule
 from .shaping import DirectionShaper, Unitizer
 from .stats import DirectionStats
@@ -42,25 +42,16 @@ class EmulatorCore:
         if config.mode == "raw":
             return RawUnitizer()
         if config.mode == "fprime":
-            return FprimeDeframer(
-                max_frame_size=config.max_frame_size,
-                descriptor_bytes=config.descriptor_bytes,
-                verify_crc=config.verify_crc,
-                frame_timeout_s=config.frame_timeout_s,
-            )
-        # ccsds: TM transfer frames come down, TC transfer frames go up
+            return FprimeDeframer(frame_timeout_s=config.frame_timeout_s)
+        # ccsds: fprime-gds deframes TM transfer frames only, so the uplink stays raw
         if direction == "downlink":
             return TmDeframer(
                 frame_size=config.tm_frame_size,
                 spacecraft_id=config.spacecraft_id,
-                verify_crc=config.verify_crc,
+                virtual_channel_id=config.virtual_channel_id,
                 frame_timeout_s=config.frame_timeout_s,
             )
-        return TcDeframer(
-            spacecraft_id=config.spacecraft_id,
-            verify_crc=config.verify_crc,
-            frame_timeout_s=config.frame_timeout_s,
-        )
+        return RawUnitizer()
 
     def load_initial_schedule(self, now: float) -> None:
         if self.config.schedule is not None:

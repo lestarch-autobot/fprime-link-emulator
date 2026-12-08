@@ -43,7 +43,8 @@ in which the link passes data.
 | LE-026 | An invalid configuration file shall stop start-up with a message naming the fault. | Unit Test |
 | LE-027 | The proxy shall log each forward, drop, corruption, hold and window transition with a timestamp. | Unit Test |
 | LE-028 | The proxy shall count bytes and units forwarded, dropped, corrupted and held per direction. | Unit Test |
-| LE-029 | The default mode shall be `raw`. In `fprime` mode the proxy shall delimit F Prime protocol frames; in `ccsds` mode, TM transfer frames on the downlink and TC transfer frames on the uplink. | Unit Test |
+| LE-029 | The default mode shall be `raw`. In `fprime` mode the proxy shall delimit F Prime protocol frames; in `ccsds` mode, TM transfer frames on the downlink, with the uplink shaped as in `raw` mode. | Unit Test |
+| LE-036 | The frame-aware modes shall find, validate and take apart frames and packets only through the `fprime-gds` framing classes. | Inspection |
 | LE-030 | In the frame-aware modes drops and corruption shall apply to whole frames. | Unit Test |
 | LE-031 | In the frame-aware modes the proxy shall count, per direction, the packets of each type carried by the frames. | Unit Test |
 | LE-032 | In the frame-aware modes faults shall be restrictable to frames carrying selected packet types. | Unit Test |
@@ -105,12 +106,20 @@ socket read ─▶ unitize ─▶ drop? ─▶ corrupt? ─▶ queue (release ti
 - **Unit**: in the frame-aware modes a whole frame or a run of bytes that is not a frame;
   in `raw` mode a received chunk. Bytes outside frames are cut into units of at most
   `raw_unit_bytes`. Drop and corruption decisions are made per unit, in arrival order.
-- **Frame formats**: `fprime` delimits F Prime protocol frames in both directions (start
-  word `0xDEADBEEF`, 4-byte length, payload, CRC-32). `ccsds` matches the `ComCcsds`
-  subtopology: fixed-size TM transfer frames down and TC transfer frames up. Neither CCSDS
-  frame has a sync marker on a TCP link, so a frame is accepted on header checks
-  (version, spacecraft ID, TC length) plus a valid CRC-16. A frame's packet types are the
-  first two payload bytes (`fprime`) or the APID of every space packet it carries (`ccsds`).
+- **Frame handling** is delegated to `fprime-gds`; `gds.py` is the only module importing
+  it, and it is imported only when a frame-aware mode or a packet-type name is used.
+  `fprime` mode feeds `FpFramerDeframer` in both directions. `ccsds` mode feeds
+  `SpaceDataLinkFramerDeframer` one fixed-size TM frame at a time on the downlink and
+  splits the packets it returns with `SpacePacketSplitterFramerDeframer`; `fprime-gds`
+  has no TC deframer, so the uplink is shaped raw. The deframers in `framing.py` only map
+  what `fprime-gds` consumed and discarded back onto stream bytes, so every input byte
+  leaves in exactly one unit. Packet types are read with the `fprime-gds`
+  `FwPacketDescriptorType` (`fprime`) or `SpacePacketHeader` (`ccsds`) and named from its
+  `ComCfg.Apid` enumeration; a deployment dictionary may be loaded to replace the defaults.
+- **Consequences of the `fprime-gds` behaviour**: F Prime payloads of 4096 bytes or more
+  are not frames; idle space packets are not counted; a packet spanning TM frames counts
+  with the frame completing it; a TM frame out of virtual-channel sequence is still a
+  frame, but a packet cut by the gap is not counted.
 - **Fault decisions** are made when a unit arrives, from random generators derived from
   the seed, the direction and the fault kind. Changing one setting does not shift the
   random sequence of another.
@@ -176,7 +185,7 @@ Unit tests (`tests/`), written from the requirements and this design:
 | Test file | Requirements | Cases |
 |---|---|---|
 | `test_shaping.py` | LE-004–010, 013, 015, 018, 027, 028, 030, 032, 034 | token bucket: long-run rate, burst, oversize unit, rate change, unlimited; transparency; latency and order under jitter; drop and corruption; bit-error rate; type targeting; discard versus hold; hold release order; seed reproducibility; unit size limit; counters; logged events |
-| `test_framing.py` | LE-029, 031, 033 | F Prime, TM and TC frames: single, split and coalesced; packet types, several per TM frame; garbage before and between frames; bad CRC; oversize length; wrong spacecraft; stale partial flush; flush on source close |
+| `test_framing.py` | LE-029, 031, 033 | F Prime and TM frames: single, split and coalesced; packet types, several per TM frame; garbage before and between frames; bad CRC; oversize length; wrong spacecraft or virtual channel; packet spanning TM frames; fprime-gds type names; fprime-gds missing; stale partial flush; flush on source close |
 | `test_schedule.py` | LE-016, 017, 019 | interval edges; repetition; seeded variation and reproducibility; override, timed override, return to schedule |
 | `test_config_control.py` | LE-019, 021–027 | YAML and JSON load; defaults; each invalid field rejected; loopback default; every command; invalid command, key and value leave state unchanged; event record format; forward suppression |
 

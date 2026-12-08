@@ -17,8 +17,10 @@ import tempfile
 import time
 from pathlib import Path
 
+from fprime_gds.common.communication.framing import FpFramerDeframer
+
 from fprime_link_emulator.config import ControlConfig, EmulatorConfig, EndpointConfig
-from fprime_link_emulator.framing import FprimeDeframer, build_frame
+from fprime_link_emulator.framing import FprimeDeframer
 from fprime_link_emulator.proxy import LinkEmulator
 
 HOST = "127.0.0.1"
@@ -26,7 +28,7 @@ TELEM, LOG = 1, 2
 
 
 def frame(ptype: int, size: int = 100) -> bytes:
-    return build_frame(struct.pack(">H", ptype) + bytes(size - 2))
+    return FpFramerDeframer().frame(struct.pack(">H", ptype) + bytes(size - 2))
 
 
 class Ground:
