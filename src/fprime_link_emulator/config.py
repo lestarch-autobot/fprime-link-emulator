@@ -187,7 +187,8 @@ class EndpointConfig:
         parts = text.split(":")
         if len(parts) != 3:
             raise ConfigError(f"{where}: expected mode:host:port, got {text!r}")
-        return cls.from_dict(where, dict(zip(("mode", "host", "port"), parts)), cls("", "", 0))
+        mode, host, port = parts
+        return cls.from_dict(where, {"mode": mode, "host": host, "port": port}, cls("", "", 0))
 
 
 @dataclass
