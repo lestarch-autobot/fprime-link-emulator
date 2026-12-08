@@ -7,7 +7,7 @@ name = "fprime-link-emulator"
 version = "0.1.0"
 description = "Man-in-the-middle TCP link emulator for F Prime flight-to-ground links"
 readme = "README.md"
-requires-python = ">=3.9"
+requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
 dependencies = ["PyYAML>=6.0"]
 

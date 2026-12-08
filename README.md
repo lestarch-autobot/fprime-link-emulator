@@ -32,7 +32,7 @@ The emulator is TCP only. Design and requirements: [docs/sdd.md](docs/sdd.md).
 pip install git+https://github.com/lestarch-autobot/fprime-link-emulator
 ```
 
-Python 3.9 or newer; the only dependency is PyYAML.
+Python 3.10 or newer; the only dependency is PyYAML.
 
 ## Quick start
 
