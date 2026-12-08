@@ -1,5 +1,9 @@
 # fprime-link-emulator
 
+> **Prototype code.** This is an experimental prototype, not flight software and not an
+> official F Prime product. It is provided as-is, has had limited review and testing, and
+> its interfaces may change.
+
 A man-in-the-middle TCP proxy that makes the link between F Prime flight software and its
 ground system behave like a radio link: limited rate, delay, loss, corruption and com
 windows. It runs on the ground computer between FSW's `Drv.TcpClient`/`Drv.TcpServer` and
