@@ -1,0 +1,252 @@
+# fprime-link-emulator
+
+A man-in-the-middle TCP proxy that makes the link between F Prime flight software and its
+ground system behave like a radio link: limited rate, delay, loss, corruption and com
+windows. It runs on the ground computer between FSW's `Drv.TcpClient`/`Drv.TcpServer` and
+the ground system. Neither flight nor ground code changes; only a port number does.
+
+```
+ FSW Drv.TcpClient ──tcp──▶ flight endpoint ┐               ┌ ground endpoint ──tcp──▶ GDS
+                                            │ link emulator │
+ FSW Drv.TcpServer ◀──tcp── flight endpoint ┘               └ ground endpoint ◀──tcp── GDS
+                                                    ▲
+                                  control channel: text commands, JSON replies
+```
+
+- Independent uplink and downlink shaping: token-bucket rate limit, latency and jitter,
+  drop probability, bit corruption.
+- Com windows that never close the TCP connections. Outside a window, data is discarded
+  (RF outage) or held (back-pressure into FSW). Windows follow a seeded schedule or
+  ad-hoc commands.
+- Commandable while running; every setting in the configuration file is also a command.
+- A timestamped JSON-lines log of every forward, drop, corruption and window change, and
+  counters per direction and per packet type.
+- Frame aware for F Prime and CCSDS TM/TC framing, with faults targetable by packet type;
+  a raw mode for any other TCP stream.
+
+The emulator is TCP only. Design and requirements: [docs/sdd.md](docs/sdd.md).
+
+## Install
+
+```
+pip install git+https://github.com/lestarch-autobot/fprime-link-emulator
+```
+
+Python 3.9 or newer; the only dependency is PyYAML.
+
+## Quick start
+
+```
+python examples/loopback_demo.py
+```
+
+The demo starts a stand-in ground server, the emulator and a stand-in FSW client on
+loopback, then exercises rate limiting, targeted drops, corruption, both closed-window
+behaviors and a schedule, printing the counters after each step.
+
+## Topologies
+
+Pick `--mode` from the deployment's framing:
+
+| Deployment framing | `--mode` |
+|---|---|
+| `ComCcsds` subtopology (the `Ref` deployment): TM frames down, TC frames up | `ccsds` |
+| `ComFprime` subtopology: F Prime protocol frames | `fprime` (default) |
+| Anything else | `raw` |
+
+A wrong mode still forwards every byte; data is merely counted as `UNFRAMED` and cannot be
+targeted by type. In `ccsds` mode set `tm_frame_size` and `spacecraft_id` if the project
+changed `ComCfg.TmFrameFixedSize` (1024) or `ComCfg.SpacecraftId` (0x44).
+
+### FSW (TCP client) ↔ fprime-gds
+
+The GDS keeps its TCP server on port 50000. The emulator listens on 50001 and FSW is
+pointed at that port instead.
+
+```
+fprime-gds -n --dictionary <dictionary.json> --ip-port 50000
+fprime-link-emulator --mode ccsds --flight listen:0.0.0.0:50001 --ground connect:127.0.0.1:50000
+./Ref -a 127.0.0.1 -p 50001
+```
+
+Start order does not matter: the connecting endpoint retries until its peer is up, and
+FSW's `Drv.TcpClient` retries by itself.
+
+### FSW (TCP server) ↔ fprime-gds
+
+When FSW runs `Drv.TcpServer`, the emulator dials FSW and the GDS dials the emulator.
+
+```
+fprime-link-emulator --flight connect:<fsw-host>:50000 --ground listen:127.0.0.1:50001
+fprime-gds -n --dictionary <dictionary.json> --communication-selection tcp-fast-client \
+    --tcp-fast-address 127.0.0.1 --tcp-fast-port 50001
+```
+
+### FSW ↔ YAMCS
+
+YAMCS data links are UDP, and the emulator is TCP only, so the TCP hop is provided by
+`fprime-comm-bridge` (part of `fprime-gds`), which `fprime-yamcs` already starts for a TCP
+deployment. The emulator goes between FSW and the bridge:
+
+```
+ FSW Drv.TcpClient ─tcp:50001─▶ link emulator ─tcp:50000─▶ fprime-comm-bridge ─udp─▶ YAMCS
+```
+
+```
+fprime-yamcs -n --dictionary <dictionary.json>          # bridge serves TCP 50000
+fprime-link-emulator --mode ccsds --flight listen:0.0.0.0:50001 --ground connect:127.0.0.1:50000
+./Ref -a 127.0.0.1 -p 50001
+```
+
+To run the bridge alone:
+
+```
+fprime-comm-bridge --dictionary <dictionary.json> \
+    --udp-fast-address 127.0.0.1 --udp-fast-send-port 50000 --udp-fast-recv-port 50001
+```
+
+A TCP data link configured in YAMCS can take the bridge's place: point it at the
+emulator's ground endpoint (not tested here). A deployment that talks UDP directly to
+YAMCS cannot use the emulator.
+
+## Configuration
+
+Every option is optional. `fprime-link-emulator -c config.yaml` loads YAML or JSON;
+command-line options override the file. [examples/config.yaml](examples/config.yaml)
+lists every key with comments.
+
+```yaml
+flight: {mode: listen, host: 0.0.0.0, port: 50001}
+ground: {mode: connect, host: 127.0.0.1, port: 50000}
+control: {host: 127.0.0.1, port: 50100}     # or {unix_socket: /tmp/link.sock}
+mode: ccsds
+seed: 42
+downlink: {rate_bps: 256000, latency_s: 0.5, jitter_s: 0.05, drop_prob: 0.01}
+uplink: {rate_bps: 2000, latency_s: 0.5}
+schedule:
+  repeat_period_s: 600
+  windows:
+    - {start_s: 30, duration_s: 240, start_jitter_s: 10, duration_jitter_s: 20}
+log_file: link-emulator-events.jsonl
+```
+
+Per-direction settings (`uplink`, `downlink`):
+
+| Key | Meaning | Default |
+|---|---|---|
+| `rate_bps` | Token-bucket rate in bits per second; 0 is unlimited | 0 |
+| `burst_bytes` | Token-bucket depth | 4096 |
+| `latency_s` | Fixed delay | 0 |
+| `jitter_s` | Uniform ± variation of the delay; order is preserved | 0 |
+| `drop_prob` | Probability a unit is dropped | 0 |
+| `corrupt_prob` | Probability a unit has `corrupt_bits` bits inverted | 0 |
+| `corrupt_bits` | Bits inverted per corrupted unit | 1 |
+| `ber` | Bit-error rate applied to every bit | 0 |
+| `closed_action` | Outside a window: `discard` or `hold` | `discard` |
+| `target_types` | Limit drops and corruption to frames carrying these packet types | all |
+
+A unit is one frame in the frame-aware modes; bytes outside frames, and all bytes in raw
+mode, are cut into units of `raw_unit_bytes` (1024).
+
+Packet types are those of `ComCfg.Apid`: `COMMAND`, `TELEM`, `LOG`, `FILE`,
+`PACKETIZED_TLM`, `DP`, `IDLE`, `PARAM`, `HAND`, `UNKNOWN`, or a number. A CCSDS TM frame
+usually carries several packets: it is counted under each type, and a targeted fault hits
+the whole frame, so dropping `TELEM` frames also loses the events that share them.
+
+`hold` keeps data queued up to `buffer_limit_bytes` (1 MiB per direction); the emulator
+then stops reading, so the sender's TCP buffer fills and FSW sees back-pressure.
+
+### Com windows
+
+With no schedule and no command the window is open. A schedule lists windows in seconds
+from when it was loaded; `repeat_period_s` repeats it. `start_jitter_s` and
+`duration_jitter_s` vary each window by a seeded random amount, so a seed reproduces a
+run. See [examples/schedule.yaml](examples/schedule.yaml).
+
+## Runtime control
+
+The control channel takes one text command per line and answers each with one line of
+JSON. It listens on `127.0.0.1:50100` by default and has no authentication: keep it on
+loopback or use a Unix socket.
+
+```
+fprime-link-emulator-ctl status
+fprime-link-emulator-ctl set downlink.rate_bps 9600
+fprime-link-emulator-ctl window close 30
+echo "status" | nc 127.0.0.1 50100
+```
+
+| Command | Effect |
+|---|---|
+| `status` | Settings, window state, connections, queue depth and counters |
+| `get <dir>.<key>` | Read one setting; `<dir>` is `uplink` or `downlink` |
+| `set <dir>.<key> <value>` | Change one setting; `<dir>` may also be `both` |
+| `window open [seconds]` | Open the window now, optionally only for a time |
+| `window close [seconds]` | Close the window now, optionally only for a time |
+| `window auto` | Return control to the schedule |
+| `schedule load <file>` | Load a schedule file and start it now |
+| `schedule show` / `schedule clear` | Show or remove the schedule |
+| `seed <integer>` | Reseed drops, corruption, jitter and schedule variation |
+| `stats reset` | Zero the counters |
+| `help` / `shutdown` | List commands / stop the emulator |
+
+An invalid command returns `{"ok": false, "error": ...}` and changes nothing.
+
+## Event log and counters
+
+`log_file` receives one JSON object per line:
+
+```json
+{"time":"2026-12-08T20:04:28.264501+00:00","t":52.1,"event":"drop","dir":"downlink","type":"TELEM+SPP_IDLE","bytes":1024}
+{"time":"2026-12-08T20:04:30.000112+00:00","t":53.8,"event":"window","state":"closed","source":"command"}
+```
+
+`time` is UTC, `t` is seconds since start. Events: `forward`, `drop`, `corrupt`, `hold`,
+`window`, `connect`, `disconnect`, `command`, `schedule`, `seed`. `--no-log-forwards`
+omits the per-unit `forward` line, which roughly doubles throughput.
+
+`status` reports, per direction, bytes and units received, forwarded, dropped, discarded
+by a closed window, corrupted and held, and the same broken down by packet type.
+
+## Throughput
+
+`python examples/benchmark.py` measures loopback throughput with shaping disabled.
+Measured on a 8-core x86-64 Linux VM, Python 3.12:
+
+| Mode | Frame bytes | Event log | Mbit/s | Frames/s |
+|---|---|---|---|---|
+| raw | 1024 | off | 1233 | 151 000 |
+| raw | 1024 | on | 608 | 74 000 |
+| fprime | 1024 | off | 814 | 99 000 |
+| fprime | 1024 | on | 481 | 59 000 |
+| fprime | 128 | off | 125 | 122 000 |
+| fprime | 128 | on | 68 | 66 000 |
+
+Python sustains tens of thousands of frames per second, far above F Prime downlink rates,
+so no compiled implementation is needed.
+
+## Checked against F Prime
+
+With the `Ref` deployment (nasa/fprime `devel`, `ComCcsds`) and `fprime-gds` through the
+emulator in `ccsds` mode:
+
+- Commands, events and telemetry pass; frames are counted as `COMMAND`, `TELEM`, `LOG`.
+- A closed window stops both directions with both TCP connections still up; commands sent
+  meanwhile never reach FSW, and the next one after reopening executes.
+- `hold` on the downlink queues telemetry frames and delivers them when the window opens.
+- The GDS keep-alive text is not a frame and is counted as `UNFRAMED`.
+- With `fprime-comm-bridge` in place of the GDS, TM frames leave the bridge as 1024-byte
+  UDP datagrams and a TC frame sent to its UDP port executes on FSW. YAMCS itself was not
+  run.
+
+## Development
+
+```
+pip install -e .[dev]
+pytest
+ruff check . && ruff format --check .
+```
+
+## License
+
+Apache-2.0

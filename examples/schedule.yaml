@@ -1,0 +1,7 @@
+# Com-window schedule: the link is open only inside these windows.
+# Times are seconds from the moment the schedule is loaded. With repeat_period_s the
+# windows repeat; each repetition draws new jitter from the seed, reproducibly.
+repeat_period_s: 120
+windows:
+  - {start_s: 10, duration_s: 40, start_jitter_s: 5, duration_jitter_s: 10}
+  - {start_s: 80, duration_s: 20}

@@ -1,0 +1,197 @@
+# fprime-link-emulator — Software Design Document
+
+## Introduction
+
+`fprime-link-emulator` is a ground-side man-in-the-middle proxy placed on the byte link
+between F Prime flight software and its ground system. It forwards traffic in both
+directions and degrades it on command: limited rate, delay, corruption, loss and
+communication windows. It needs no change to flight or ground code, is commandable while
+running, and logs every injected fault so anomalies can be traced to their cause.
+
+"Downlink" is flight-to-ground; "uplink" is ground-to-flight. A "com window" is a period
+in which the link passes data.
+
+## Requirements
+
+| ID | Requirement | Verification |
+|---|---|---|
+| LE-001 | The proxy shall forward bytes between a flight-side and a ground-side endpoint. | Integration Test |
+| LE-002 | Each endpoint shall be configurable as TCP listener or TCP connector. | Integration Test |
+| LE-003 | The proxy shall retry a failed or lost connector endpoint until connected. | Integration Test |
+| LE-004 | Shaping settings shall be independent for uplink and downlink. | Unit Test |
+| LE-005 | The proxy shall limit each direction to a configured bit rate with a token bucket. | Unit Test |
+| LE-006 | The proxy shall delay each direction by a configured latency plus seeded random jitter. | Unit Test |
+| LE-007 | Delayed data shall keep its original order. | Unit Test |
+| LE-008 | The proxy shall corrupt forwarded data at a configured bit-error rate or per-unit probability. | Unit Test |
+| LE-009 | The proxy shall drop forwarded units at a configured probability. | Unit Test |
+| LE-010 | With rate, delay, corruption and drop disabled, forwarded bytes shall equal received bytes. | Unit Test |
+| LE-011 | The proxy shall never close a link connection because a com window is closed. | Integration Test |
+| LE-012 | With the window closed, no data shall be forwarded in either direction. | Integration Test |
+| LE-013 | Closed-window behavior shall be selectable: discard received data, or hold it. | Unit Test |
+| LE-014 | In hold mode the proxy shall stop reading once a configured buffer limit fills. | Integration Test |
+| LE-015 | Held data shall be forwarded in order when the window opens. | Unit Test |
+| LE-016 | The proxy shall open and close the window from a schedule of timed entries. | Unit Test |
+| LE-017 | Schedule entries shall accept seeded random variation of start time and duration. | Unit Test |
+| LE-018 | Identical seed, configuration and input shall produce identical fault decisions. | Unit Test |
+| LE-019 | An operator command shall open or close the window immediately, overriding the schedule. | Unit Test |
+| LE-020 | The proxy shall accept commands while running over a local control channel. | Integration Test |
+| LE-021 | Commands shall set and get every shaping setting per direction. | Integration Test |
+| LE-022 | Commands shall load a schedule, set the seed, and query status and counters. | Integration Test |
+| LE-023 | An invalid command or value shall be rejected with an error and change nothing. | Unit Test |
+| LE-024 | The control channel shall bind to loopback unless configured otherwise. | Unit Test |
+| LE-025 | The proxy shall load initial settings from a YAML or JSON configuration file. | Unit Test |
+| LE-026 | An invalid configuration file shall stop start-up with a message naming the fault. | Unit Test |
+| LE-027 | The proxy shall log each forward, drop, corruption, hold and window transition with a timestamp. | Unit Test |
+| LE-028 | The proxy shall count bytes and units forwarded, dropped, corrupted and held per direction. | Unit Test |
+| LE-029 | In `fprime` mode the proxy shall delimit F Prime protocol frames; in `ccsds` mode, TM transfer frames on the downlink and TC transfer frames on the uplink. | Unit Test |
+| LE-030 | In the frame-aware modes drops and corruption shall apply to whole frames. | Unit Test |
+| LE-031 | In the frame-aware modes the proxy shall count, per direction, the packets of each type carried by the frames. | Unit Test |
+| LE-032 | In the frame-aware modes faults shall be restrictable to frames carrying selected packet types. | Unit Test |
+| LE-033 | Bytes that match no frame shall be forwarded and counted as unframed. | Unit Test |
+| LE-034 | In raw mode, and for bytes outside frames, the proxy shall shape units of at most a configured size. | Unit Test |
+| LE-035 | The measured maximum loopback throughput shall be recorded in the README. | Inspection |
+
+## External References
+
+| Document | Identifier / Revision | Type | Governs |
+|---|---|---|---|
+| F Prime frame format | `Svc/FprimeProtocol/FprimeProtocol.fpp`, nasa/fprime `devel` | ICD | start word, length field, CRC trailer |
+| F Prime packet types | `ComCfg.Apid`, `default/config/ComCfg.fpp`, nasa/fprime `devel` | ICD | packet-type identifiers |
+
+## Design
+
+### Placement
+
+```
+ FSW Drv.TcpClient ──tcp──▶ [flight endpoint]  link emulator  [ground endpoint] ──tcp──▶ GDS / ground
+ FSW Drv.TcpServer ◀──tcp── [flight endpoint]                 [ground endpoint] ◀──tcp── GDS / ground
+                                     ▲
+                       control channel (text lines, JSON replies)
+```
+
+Each endpoint is independently a TCP listener or a TCP connector, so the emulator sits in
+the link whichever side is the TCP server. A link that is not TCP (for example the UDP
+link of the YAMCS reference deployment) needs a TCP hop in front of the emulator; the
+emulator itself is TCP only.
+
+### Modules (`src/fprime_link_emulator/`)
+
+| Module | Responsibility |
+|---|---|
+| `config.py` | Settings dataclasses, validation, YAML/JSON loading |
+| `framing.py` | Splits a byte stream into units: F Prime frames, unframed runs, or raw chunks |
+| `shaping.py` | Token bucket, seeded fault decisions, and `DirectionShaper` (one per direction) |
+| `schedule.py` | Com-window schedule, seeded variation, manual override |
+| `stats.py` | Counters per direction and per packet type |
+| `eventlog.py` | Timestamped JSON-lines event log |
+| `proxy.py` | asyncio sockets: endpoints, reader and sender tasks, back-pressure |
+| `control.py` | Control channel server and command interpreter |
+| `cli.py` | `fprime-link-emulator` and `fprime-link-emulator-ctl` entry points |
+
+`DirectionShaper`, the schedule and the framer never touch sockets or the wall clock; the
+caller passes the time in. They are the units under unit test, and they are what makes a
+run reproducible from a seed.
+
+### Per-direction data path
+
+```
+socket read ─▶ unitize ─▶ drop? ─▶ corrupt? ─▶ queue (release time = now + latency ± jitter)
+                                                   │
+                     window closed: discard or hold ┤
+                                                   ▼
+                                  token bucket ─▶ socket write
+```
+
+- **Unit**: in the frame-aware modes a whole frame or a run of bytes that is not a frame;
+  in `raw` mode a received chunk. Bytes outside frames are cut into units of at most
+  `raw_unit_bytes`. Drop and corruption decisions are made per unit, in arrival order.
+- **Frame formats**: `fprime` delimits F Prime protocol frames in both directions (start
+  word `0xDEADBEEF`, 4-byte length, payload, CRC-32). `ccsds` matches the `ComCcsds`
+  subtopology: fixed-size TM transfer frames down and TC transfer frames up. Neither CCSDS
+  frame has a sync marker on a TCP link, so a frame is accepted on header checks
+  (version, spacecraft ID, TC length) plus a valid CRC-16. A frame's packet types are the
+  first two payload bytes (`fprime`) or the APID of every space packet it carries (`ccsds`).
+- **Fault decisions** are made when a unit arrives, from random generators derived from
+  the seed, the direction and the fault kind. Changing one setting does not shift the
+  random sequence of another.
+- **Corruption** is either a bit-error rate applied to every forwarded bit, or a per-unit
+  probability that flips a configured number of bits. Both can be active.
+- **Latency** release times never decrease, which preserves order under jitter.
+- **Window gate** is applied when a unit is due to be sent, so nothing leaves while the
+  window is closed. `discard` throws due units away; `hold` keeps them queued.
+- **Back-pressure**: when queued bytes reach `buffer_limit_bytes` the emulator stops
+  reading that socket. A held window or a low rate therefore fills the sender's TCP
+  buffer, as a stalled link would. The same applies while the far endpoint is not connected.
+- **Rate limit**: token bucket in bits per second with a configurable burst. A unit larger
+  than the burst is sent once the bucket is full and leaves it in debt.
+- **Targeting**: `target_types` restricts drop and corruption to frames carrying a packet
+  of a listed type; unframed data is then left untouched. The unit is still the frame: a
+  TM frame carrying telemetry and events is lost whole when telemetry is targeted.
+- **Framer resynchronisation**: a start word followed by an oversize length or a bad CRC
+  is treated as unframed data; an incomplete frame older than `frame_timeout_s`, or cut
+  short by a disconnect, is flushed as unframed so a false frame start cannot stall the link.
+
+### Com windows
+
+The window is open unless a schedule or an operator says otherwise. A schedule is a list
+of open intervals measured from the moment it is loaded, optionally repeating. Each entry
+may carry start and duration variation, drawn from a generator derived from the seed, the
+entry index and the repetition number. `window open|close [seconds]` overrides the
+schedule, for the given time or until `window auto`. Connections are never closed by the
+window.
+
+### Control channel
+
+Line-oriented text over TCP (loopback by default) or a Unix socket. One command per line,
+one JSON object per reply (`{"ok": true, ...}` or `{"ok": false, "error": "..."}`).
+
+| Command | Effect |
+|---|---|
+| `status` | Settings, window state, connections, counters |
+| `get <dir>.<key>` | Read a setting (`dir` = `uplink` or `downlink`) |
+| `set <dir>.<key> <value>` | Change a setting (`dir` may also be `both`) |
+| `window open\|close [seconds]` / `window auto` | Override or return to the schedule |
+| `schedule load <file>` / `schedule clear` / `schedule show` | Manage the schedule |
+| `seed <integer>` | Reseed every generator |
+| `stats reset` | Zero the counters |
+| `help` / `shutdown` | List commands / stop the emulator |
+
+Settings keys: `rate_bps`, `burst_bytes`, `latency_s`, `jitter_s`, `drop_prob`,
+`corrupt_prob`, `corrupt_bits`, `ber`, `closed_action`, `target_types`.
+
+The channel is unauthenticated: it is an operator console for a test bench. It binds to
+loopback unless configured otherwise.
+
+### Event log
+
+One JSON object per line: UTC timestamp, monotonic seconds since start, event name,
+direction and event fields. Events: `forward`, `drop`, `corrupt`, `hold`, `window`,
+`connect`, `disconnect`, `command`, `schedule`, `seed`. `log_forwards: false` suppresses
+the per-unit `forward` line for high-rate runs; counters are unaffected.
+
+## Test Design
+
+Unit tests (`tests/`), written from the requirements and this design:
+
+| Test file | Requirements | Cases |
+|---|---|---|
+| `test_shaping.py` | LE-004–010, 013, 015, 018, 027, 028, 030, 032, 034 | token bucket: long-run rate, burst, oversize unit, rate change, unlimited; transparency; latency and order under jitter; drop and corruption; bit-error rate; type targeting; discard versus hold; hold release order; seed reproducibility; unit size limit; counters; logged events |
+| `test_framing.py` | LE-029, 031, 033 | F Prime, TM and TC frames: single, split and coalesced; packet types, several per TM frame; garbage before and between frames; bad CRC; oversize length; wrong spacecraft; stale partial flush; flush on source close |
+| `test_schedule.py` | LE-016, 017, 019 | interval edges; repetition; seeded variation and reproducibility; override, timed override, return to schedule |
+| `test_config_control.py` | LE-019, 021–027 | YAML and JSON load; defaults; each invalid field rejected; loopback default; every command; invalid command, key and value leave state unchanged; event record format; forward suppression |
+
+Integration tests (`tests/test_integration.py`), real sockets on loopback:
+
+| Test | Requirements |
+|---|---|
+| Bytes pass both ways in each listener/connector combination | LE-001, 002 |
+| Connector retries until the far end appears, and after it is lost | LE-003 |
+| Closed window forwards nothing and both connections stay up | LE-011, 012 |
+| Hold mode stops reading at the buffer limit, then delivers in order | LE-014, 015 |
+| Control channel commands over a socket while data flows | LE-020–022 |
+| Rate limit observed end to end | LE-005 |
+
+System check (manual, recorded in the README): the `Ref` deployment and `fprime-gds` with
+the emulator between them; commands and telemetry pass, a closed window stops telemetry
+without a disconnect, and held downlink is delivered when the window opens. LE-035 is met
+by `examples/benchmark.py`.

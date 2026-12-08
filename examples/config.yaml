@@ -1,0 +1,54 @@
+# Example fprime-link-emulator configuration. Every key is optional; the values shown for
+# flight, ground, control, mode and the frame limits are the defaults.
+
+# Flight side: FSW's Drv.TcpClient connects here. Use mode "connect" when FSW runs
+# Drv.TcpServer and the emulator must dial it.
+flight: {mode: listen, host: 127.0.0.1, port: 50001}
+# Ground side: the emulator connects to the GDS (fprime-gds listens on 50000).
+ground: {mode: connect, host: 127.0.0.1, port: 50000}
+
+# Runtime control channel. Use "unix_socket: /path" instead of host/port for a Unix socket.
+control: {host: 127.0.0.1, port: 50100}
+
+# "fprime": F Prime protocol frames (ComFprime); "ccsds": TM/TC transfer frames (ComCcsds,
+# the Ref deployment); "raw": any TCP byte stream
+mode: fprime
+seed: 42              # seeds drops, corruption, jitter and schedule randomization
+
+downlink:             # flight -> ground
+  rate_bps: 256000    # token bucket rate, bits per second; 0 = unlimited
+  burst_bytes: 4096   # token bucket depth
+  latency_s: 0.5      # fixed one-way delay
+  jitter_s: 0.05      # uniform +/- variation of the delay (never reorders)
+  drop_prob: 0.01     # probability that a frame is dropped
+  corrupt_prob: 0.0   # probability that a frame has corrupt_bits bits inverted
+  corrupt_bits: 1
+  ber: 0.0            # independent bit error rate over the whole stream
+  closed_action: discard   # outside a com window: "discard" or "hold"
+  target_types: []    # limit drops and corruption to these packet types, e.g. [TELEM, LOG]
+
+uplink:               # ground -> flight
+  rate_bps: 2000
+  latency_s: 0.5
+  closed_action: discard
+
+# Com-window schedule; times are seconds from start-up (or from "schedule load").
+# Alternatively: schedule_file: schedule.yaml
+schedule:
+  repeat_period_s: 600
+  windows:
+    - {start_s: 30, duration_s: 240, start_jitter_s: 10, duration_jitter_s: 20}
+
+log_file: link-emulator-events.jsonl   # null disables the event log
+log_forwards: true                     # false: do not log each forwarded frame
+
+buffer_limit_bytes: 1048576   # per direction; reading stops (TCP back-pressure) when full
+max_frame_size: 65536         # larger F Prime length fields are treated as not a frame
+raw_unit_bytes: 1024          # bytes outside frames are shaped in units of this size
+descriptor_bytes: 2           # width of the F Prime packet descriptor (ComCfg.Apid)
+verify_crc: true              # only a frame with a valid CRC counts as a frame
+tm_frame_size: 1024           # ccsds mode: ComCfg.TmFrameFixedSize
+spacecraft_id: 0x44           # ccsds mode: ComCfg.SpacecraftId
+frame_timeout_s: 1.0          # an incomplete frame is passed on as-is after this long
+reconnect_interval_s: 1.0     # retry period of a "connect" endpoint
+propagate_close: false        # true: when one side disconnects, disconnect the other
