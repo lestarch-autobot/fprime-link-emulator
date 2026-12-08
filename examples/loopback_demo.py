@@ -71,6 +71,7 @@ async def main() -> None:
             flight=EndpointConfig("listen", HOST, 0),
             ground=EndpointConfig("connect", HOST, ground_port),
             control=ControlConfig(port=0),
+            mode="fprime",
             seed=1234,
             log_file=str(log_file),
         )

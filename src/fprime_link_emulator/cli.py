@@ -39,7 +39,9 @@ def _parser() -> argparse.ArgumentParser:
         metavar="MODE:HOST:PORT",
         help="ground-side endpoint, e.g. connect:127.0.0.1:50000",
     )
-    parser.add_argument("--mode", choices=LINK_MODES, help="frame awareness (default fprime)")
+    parser.add_argument(
+        "--mode", choices=LINK_MODES, help="raw TCP stream, or frame aware (default raw)"
+    )
     parser.add_argument("--seed", help="random seed")
     parser.add_argument(
         "--control", metavar="HOST:PORT|unix:PATH|off", help=f"control channel ({DEFAULT_CONTROL})"

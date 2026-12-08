@@ -43,7 +43,7 @@ in which the link passes data.
 | LE-026 | An invalid configuration file shall stop start-up with a message naming the fault. | Unit Test |
 | LE-027 | The proxy shall log each forward, drop, corruption, hold and window transition with a timestamp. | Unit Test |
 | LE-028 | The proxy shall count bytes and units forwarded, dropped, corrupted and held per direction. | Unit Test |
-| LE-029 | In `fprime` mode the proxy shall delimit F Prime protocol frames; in `ccsds` mode, TM transfer frames on the downlink and TC transfer frames on the uplink. | Unit Test |
+| LE-029 | The default mode shall be `raw`. In `fprime` mode the proxy shall delimit F Prime protocol frames; in `ccsds` mode, TM transfer frames on the downlink and TC transfer frames on the uplink. | Unit Test |
 | LE-030 | In the frame-aware modes drops and corruption shall apply to whole frames. | Unit Test |
 | LE-031 | In the frame-aware modes the proxy shall count, per direction, the packets of each type carried by the frames. | Unit Test |
 | LE-032 | In the frame-aware modes faults shall be restrictable to frames carrying selected packet types. | Unit Test |

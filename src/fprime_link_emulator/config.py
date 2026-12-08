@@ -227,7 +227,7 @@ class EmulatorConfig:
     flight: EndpointConfig = field(default_factory=_default_flight)
     ground: EndpointConfig = field(default_factory=_default_ground)
     control: ControlConfig = field(default_factory=ControlConfig)
-    mode: str = "fprime"
+    mode: str = "raw"
     seed: int = 0
     uplink: DirectionSettings = field(default_factory=DirectionSettings)
     downlink: DirectionSettings = field(default_factory=DirectionSettings)

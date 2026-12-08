@@ -27,7 +27,7 @@ def test_defaults():
     config = EmulatorConfig()
     assert (config.flight.mode, config.flight.port) == ("listen", 50001)
     assert (config.ground.mode, config.ground.port) == ("connect", 50000)
-    assert config.mode == "fprime" and config.uplink.rate_bps == 0
+    assert config.mode == "raw" and config.uplink.rate_bps == 0
 
 
 def test_control_channel_defaults_to_loopback():
@@ -277,7 +277,7 @@ def test_status_counters_and_reset():
     h.core.shapers["uplink"].poll(h.now + 5, True)
     status = h("status")
     assert status["uplink"]["counters"]["forwarded_bytes"] == 10
-    assert status["uplink"]["counters"]["by_type"]["UNFRAMED"]["forwarded"] == 1
+    assert status["uplink"]["counters"]["by_type"]["RAW"]["forwarded"] == 1
     assert status["downlink"]["counters"]["rx_bytes"] == 0
     assert status["connections"] == {"flight": {"connected": False}}
     assert h("stats reset")["ok"]

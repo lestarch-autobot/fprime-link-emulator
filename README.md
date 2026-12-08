@@ -21,8 +21,9 @@ the ground system. Neither flight nor ground code changes; only a port number do
 - Commandable while running; every setting in the configuration file is also a command.
 - A timestamped JSON-lines log of every forward, drop, corruption and window change, and
   counters per direction and per packet type.
-- Frame aware for F Prime and CCSDS TM/TC framing, with faults targetable by packet type;
-  a raw mode for any other TCP stream.
+- Works on the raw TCP byte stream by default. Optional frame awareness for F Prime and
+  CCSDS TM/TC framing adds whole-frame faults, per-packet-type counters and faults
+  targeted by packet type.
 
 The emulator is TCP only. Design and requirements: [docs/sdd.md](docs/sdd.md).
 
@@ -46,17 +47,22 @@ behaviors and a schedule, printing the counters after each step.
 
 ## Topologies
 
-Pick `--mode` from the deployment's framing:
+The default `raw` mode treats the link as a TCP byte stream and works with any framing:
+rate, latency and windows act on the stream, and a drop or corruption hits a chunk of
+`raw_unit_bytes` (1024) wherever it falls. The commands below work without `--mode`.
 
-| Deployment framing | `--mode` |
+Frame awareness is optional. It never changes forwarded bytes; it makes a fault hit one
+whole frame, and names packet types in counters, the log and `target_types`.
+
+| `--mode` | Use |
 |---|---|
-| `ComCcsds` subtopology (the `Ref` deployment): TM frames down, TC frames up | `ccsds` |
-| `ComFprime` subtopology: F Prime protocol frames | `fprime` (default) |
-| Anything else | `raw` |
+| `raw` (default) | Any TCP stream |
+| `ccsds` | `ComCcsds` subtopology (the `Ref` deployment): TM frames down, TC frames up |
+| `fprime` | `ComFprime` subtopology: F Prime protocol frames |
 
-A wrong mode still forwards every byte; data is merely counted as `UNFRAMED` and cannot be
-targeted by type. In `ccsds` mode set `tm_frame_size` and `spacecraft_id` if the project
-changed `ComCfg.TmFrameFixedSize` (1024) or `ComCfg.SpacecraftId` (0x44).
+A frame-aware mode that does not match the link still forwards every byte; data is merely
+counted as `UNFRAMED`. In `ccsds` mode set `tm_frame_size` and `spacecraft_id` if the
+project changed `ComCfg.TmFrameFixedSize` (1024) or `ComCfg.SpacecraftId` (0x44).
 
 ### FSW (TCP client) ↔ fprime-gds
 
@@ -65,11 +71,11 @@ pointed at that port instead.
 
 ```
 fprime-gds -n --dictionary <dictionary.json> --ip-port 50000
-fprime-link-emulator --mode ccsds --flight listen:0.0.0.0:50001 --ground connect:127.0.0.1:50000
+fprime-link-emulator --flight listen:0.0.0.0:50001 --ground connect:127.0.0.1:50000
 ./Ref -a 127.0.0.1 -p 50001
 ```
 
-Start order does not matter: the connecting endpoint retries until its peer is up, and
+Add `--mode ccsds` for frame awareness with `Ref`. Start order does not matter: the connecting endpoint retries until its peer is up, and
 FSW's `Drv.TcpClient` retries by itself.
 
 ### FSW (TCP server) ↔ fprime-gds
@@ -94,7 +100,7 @@ deployment. The emulator goes between FSW and the bridge:
 
 ```
 fprime-yamcs -n --dictionary <dictionary.json>          # bridge serves TCP 50000
-fprime-link-emulator --mode ccsds --flight listen:0.0.0.0:50001 --ground connect:127.0.0.1:50000
+fprime-link-emulator --flight listen:0.0.0.0:50001 --ground connect:127.0.0.1:50000
 ./Ref -a 127.0.0.1 -p 50001
 ```
 
@@ -119,7 +125,6 @@ lists every key with comments.
 flight: {mode: listen, host: 0.0.0.0, port: 50001}
 ground: {mode: connect, host: 127.0.0.1, port: 50000}
 control: {host: 127.0.0.1, port: 50100}     # or {unix_socket: /tmp/link.sock}
-mode: ccsds
 seed: 42
 downlink: {rate_bps: 256000, latency_s: 0.5, jitter_s: 0.05, drop_prob: 0.01}
 uplink: {rate_bps: 2000, latency_s: 0.5}
@@ -145,8 +150,8 @@ Per-direction settings (`uplink`, `downlink`):
 | `closed_action` | Outside a window: `discard` or `hold` | `discard` |
 | `target_types` | Limit drops and corruption to frames carrying these packet types | all |
 
-A unit is one frame in the frame-aware modes; bytes outside frames, and all bytes in raw
-mode, are cut into units of `raw_unit_bytes` (1024).
+A unit is a chunk of `raw_unit_bytes` (1024) in raw mode, and one frame in the frame-aware
+modes. `target_types` needs a frame-aware mode.
 
 Packet types are those of `ComCfg.Apid`: `COMMAND`, `TELEM`, `LOG`, `FILE`,
 `PACKETIZED_TLM`, `DP`, `IDLE`, `PARAM`, `HAND`, `UNKNOWN`, or a number. A CCSDS TM frame

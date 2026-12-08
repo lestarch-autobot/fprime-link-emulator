@@ -1,5 +1,5 @@
 # Example fprime-link-emulator configuration. Every key is optional; the values shown for
-# flight, ground, control, mode and the frame limits are the defaults.
+# flight, ground, control and the frame limits are the defaults.
 
 # Flight side: FSW's Drv.TcpClient connects here. Use mode "connect" when FSW runs
 # Drv.TcpServer and the emulator must dial it.
@@ -10,8 +10,8 @@ ground: {mode: connect, host: 127.0.0.1, port: 50000}
 # Runtime control channel. Use "unix_socket: /path" instead of host/port for a Unix socket.
 control: {host: 127.0.0.1, port: 50100}
 
-# "fprime": F Prime protocol frames (ComFprime); "ccsds": TM/TC transfer frames (ComCcsds,
-# the Ref deployment); "raw": any TCP byte stream
+# "raw" (default): any TCP byte stream; "fprime": F Prime protocol frames (ComFprime);
+# "ccsds": TM/TC transfer frames (ComCcsds, the Ref deployment)
 mode: fprime
 seed: 42              # seeds drops, corruption, jitter and schedule randomization
 
