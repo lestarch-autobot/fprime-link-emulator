@@ -88,7 +88,7 @@ FSW's `Drv.TcpClient` retries by itself.
 ### Started by fprime-gds (plugin)
 
 With the `framing` extra installed, `fprime-gds` loads a start-up plugin that runs the
-emulator as one of its processes, in front of its own TCP server. The plugin does nothing
+emulator as one of its processes, in front of its own TCP server. The plugin does not start the emulator
 until `--link-emulator-flight` is given, so installing the package does not change a launch.
 
 ```
@@ -255,7 +255,7 @@ An invalid command returns `{"ok": false, "error": ...}` and changes nothing.
 
 `time` is UTC, `t` is seconds since start. Events: `forward`, `drop`, `corrupt`, `hold`,
 `window`, `connect`, `disconnect`, `command`, `schedule`, `seed`. `--no-log-forwards`
-omits the per-unit `forward` line, which roughly doubles throughput.
+omits the per-unit `forward` line, which raises throughput 1.5 to 2.6 times (see the table below).
 
 `status` reports, per direction, bytes and units received, forwarded, dropped, discarded
 by a closed window, corrupted and held, and the same broken down by packet type.

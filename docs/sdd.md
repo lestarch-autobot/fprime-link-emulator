@@ -51,7 +51,7 @@ in which the link passes data.
 | LE-033 | Bytes that match no frame shall be forwarded and counted as unframed. | Unit Test |
 | LE-034 | In raw mode, and for bytes outside frames, the proxy shall shape units of at most a configured size. | Unit Test |
 | LE-035 | The measured maximum loopback throughput shall be recorded in the README. | Inspection |
-| LE-037 | An `fprime-gds` start-up plugin shall start the emulator as a process of the launch when a flight-side endpoint is given, and start nothing otherwise. | Unit Test |
+| LE-037 | An `fprime-gds` start-up plugin shall start the emulator as a process of the launch when a flight-side endpoint is given, and shall not start the emulator otherwise. | Unit Test |
 | LE-038 | The plugin shall default the ground-side endpoint to the TCP server of the communication adapter selected for the launch. | Unit Test |
 
 ## External References
