@@ -51,6 +51,8 @@ in which the link passes data.
 | LE-033 | Bytes that match no frame shall be forwarded and counted as unframed. | Unit Test |
 | LE-034 | In raw mode, and for bytes outside frames, the proxy shall shape units of at most a configured size. | Unit Test |
 | LE-035 | The measured maximum loopback throughput shall be recorded in the README. | Inspection |
+| LE-037 | An `fprime-gds` start-up plugin shall start the emulator as a process of the launch when a flight-side endpoint is given, and start nothing otherwise. | Unit Test |
+| LE-038 | The plugin shall default the ground-side endpoint to the TCP server of the communication adapter selected for the launch. | Unit Test |
 
 ## External References
 
@@ -88,6 +90,7 @@ emulator itself is TCP only.
 | `proxy.py` | asyncio sockets: endpoints, reader and sender tasks, back-pressure |
 | `control.py` | Control channel server and command interpreter |
 | `cli.py` | `fprime-link-emulator` and `fprime-link-emulator-ctl` entry points |
+| `gds_plugin.py` | `fprime-gds` start-up plugin (`GdsApp`): builds the emulator command line from the options of the launch |
 
 `DirectionShaper`, the schedule and the framer never touch sockets or the wall clock; the
 caller passes the time in. They are the units under unit test, and they are what makes a
@@ -188,6 +191,7 @@ Unit tests (`tests/`), written from the requirements and this design:
 | `test_framing.py` | LE-029, 031, 033 | F Prime and TM frames: single, split and coalesced; packet types, several per TM frame; garbage before and between frames; bad CRC; oversize length; wrong spacecraft or virtual channel; packet spanning TM frames; fprime-gds type names; fprime-gds missing; stale partial flush; flush on source close |
 | `test_schedule.py` | LE-016, 017, 019 | interval edges; repetition; seeded variation and reproducibility; override, timed override, return to schedule |
 | `test_config_control.py` | LE-019, 021–027 | YAML and JSON load; defaults; each invalid field rejected; loopback default; every command; invalid command, key and value leave state unchanged; event record format; forward suppression |
+| `test_gds_plugin.py` | LE-037, 038 | registered as a `gds_app` plugin; no flight endpoint starts nothing; ground endpoint from the `ip` and `tcp-fast-server` adapters; explicit options passed on; adapter without a TCP server; each invalid option rejected |
 
 Integration tests (`tests/test_integration.py`), real sockets on loopback:
 
