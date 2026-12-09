@@ -19,6 +19,10 @@ dev = ["pytest>=7", "ruff>=0.4", "fprime-gds>=4.1.0"]
 fprime-link-emulator = "fprime_link_emulator.cli:main"
 fprime-link-emulator-ctl = "fprime_link_emulator.cli:ctl_main"
 
+# fprime-gds loads this only when it is installed; the module needs the "framing" extra
+[project.entry-points.fprime_gds]
+link-emulator = "fprime_link_emulator.gds_plugin:LinkEmulatorApp"
+
 [tool.setuptools.packages.find]
 where = ["src"]
 

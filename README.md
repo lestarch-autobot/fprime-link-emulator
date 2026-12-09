@@ -85,6 +85,41 @@ fprime-link-emulator --flight listen:0.0.0.0:50001 --ground connect:127.0.0.1:50
 Add `--mode ccsds` for frame awareness with `Ref`. Start order does not matter: the connecting endpoint retries until its peer is up, and
 FSW's `Drv.TcpClient` retries by itself.
 
+### Started by fprime-gds (plugin)
+
+With the `framing` extra installed, `fprime-gds` loads a start-up plugin that runs the
+emulator as one of its processes, in front of its own TCP server. The plugin does not start the emulator
+until `--link-emulator-flight` is given, so installing the package does not change a launch.
+
+```
+fprime-gds --link-emulator-flight listen:127.0.0.1:50001 \
+    --link-emulator-config link.yml --application-arguments -a 127.0.0.1 -p 50001
+```
+
+| Option | Meaning | Default |
+|---|---|---|
+| `--link-emulator-flight MODE:HOST:PORT` | Flight-side endpoint; starts the emulator | not started |
+| `--link-emulator-ground MODE:HOST:PORT` | Ground-side endpoint | connect to the `ip` or `tcp-fast-server` adapter of the launch |
+| `--link-emulator-config FILE` | Configuration file | built-in defaults |
+| `--link-emulator-mode MODE` | `raw`, `fprime` or `ccsds` | configuration file |
+| `--link-emulator-control HOST:PORT\|unix:PATH\|off` | Control channel | configuration file |
+| `--disable-link-emulator` | Do not start it, whatever else is set | |
+
+`--application-arguments` points the deployment that `fprime-gds` starts at the emulator
+instead of at the GDS. The dictionary of the launch is passed on, and the event log goes to
+`link-emulator/link-emulator-events.jsonl` in the log directory of the launch. The same
+options can sit in `fprime-gds.yml`, so that a plain `fprime-gds` runs the whole chain:
+
+```yaml
+command-line-options:
+  link-emulator-flight: listen:127.0.0.1:50001
+  link-emulator-config: link.yml
+  application-arguments: ["-a", "127.0.0.1", "-p", "50001"]
+```
+
+`fprime-yamcs` does not load fprime-gds start-up plugins and rejects these options: start
+the emulator beside it, as below.
+
 ### FSW (TCP server) ↔ fprime-gds
 
 When FSW runs `Drv.TcpServer`, the emulator dials FSW and the GDS dials the emulator.
@@ -220,7 +255,7 @@ An invalid command returns `{"ok": false, "error": ...}` and changes nothing.
 
 `time` is UTC, `t` is seconds since start. Events: `forward`, `drop`, `corrupt`, `hold`,
 `window`, `connect`, `disconnect`, `command`, `schedule`, `seed`. `--no-log-forwards`
-omits the per-unit `forward` line, which roughly doubles throughput.
+omits the per-unit `forward` line, which raises throughput 1.5 to 2.6 times (see the table below).
 
 `status` reports, per direction, bytes and units received, forwarded, dropped, discarded
 by a closed window, corrupted and held, and the same broken down by packet type.
