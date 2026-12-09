@@ -233,11 +233,11 @@ Measured on a 8-core x86-64 Linux VM, Python 3.12:
 | Mode | Frame bytes | Event log | Mbit/s | Frames/s |
 |---|---|---|---|---|
 | raw | 1024 | off | 1203 | 147 000 |
-| raw | 1024 | on | 608 | 74 000 |
+| raw | 1024 | on | 458 | 56 000 |
 | fprime | 1024 | off | 462 | 56 000 |
-| fprime | 1024 | on | 481 | 59 000 |
-| fprime | 128 | off | 125 | 122 000 |
-| fprime | 128 | on | 68 | 66 000 |
+| fprime | 1024 | on | 315 | 38 000 |
+| fprime | 128 | off | 67 | 66 000 |
+| fprime | 128 | on | 46 | 45 000 |
 
 Python sustains tens of thousands of frames per second, far above F Prime downlink rates,
 so no compiled implementation is needed.
@@ -247,11 +247,11 @@ so no compiled implementation is needed.
 With the `Ref` deployment (nasa/fprime `devel`, `ComCcsds`) and `fprime-gds` through the
 emulator in `ccsds` mode:
 
-- Commands, events and telemetry pass; frames are counted as `COMMAND`, `TELEM`, `LOG`.
+- Commands, events and telemetry pass; downlink frames are counted as `TELEM` and `LOG`,
+  and the uplink as `RAW`.
 - A closed window stops both directions with both TCP connections still up; commands sent
   meanwhile never reach FSW, and the next one after reopening executes.
 - `hold` on the downlink queues telemetry frames and delivers them when the window opens.
-- The GDS keep-alive text is not a frame and is counted as `UNFRAMED`.
 - With `fprime-comm-bridge` in place of the GDS, TM frames leave the bridge as 1024-byte
   UDP datagrams and a TC frame sent to its UDP port executes on FSW. YAMCS itself was not
   run.
