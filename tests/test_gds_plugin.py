@@ -1,6 +1,7 @@
 """The fprime-gds start-up plugin: registration, arguments, and the emulator command line."""
 
 import argparse
+import subprocess
 import sys
 
 import pytest
@@ -102,3 +103,15 @@ def test_good_arguments_are_accepted(tmp_path):
     config.write_text("mode: raw\n")
     LinkEmulatorApp.check_arguments(FLIGHT, "connect:127.0.0.1:50000", str(config), "raw", "off")
     LinkEmulatorApp.check_arguments(None, None, None, None, None)
+
+
+def test_module_runs_as_the_emulator():
+    """The plugin starts ``python -m fprime_link_emulator``: the module has to be runnable."""
+    result = subprocess.run(
+        [sys.executable, "-m", "fprime_link_emulator", "--help"],
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert result.returncode == 0
+    assert "--flight" in result.stdout
