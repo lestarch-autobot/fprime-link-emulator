@@ -117,8 +117,10 @@ command-line-options:
   application-arguments: ["-a", "127.0.0.1", "-p", "50001"]
 ```
 
-`fprime-yamcs` does not load fprime-gds start-up plugins and rejects these options: start
-the emulator beside it, as below.
+`fprime-yamcs` after 0.2.4 starts fprime-gds start-up plugins too and takes the same
+options; the emulator then connects to the `fprime-comm-bridge` of that launch (see
+FSW ↔ YAMCS). `fprime-yamcs` 0.2.4 and before rejects these options: start the emulator
+beside it.
 
 ### FSW (TCP server) ↔ fprime-gds
 
@@ -139,6 +141,15 @@ deployment. The emulator goes between FSW and the bridge:
 ```
  FSW Drv.TcpClient ─tcp:50001─▶ link emulator ─tcp:50000─▶ fprime-comm-bridge ─udp─▶ YAMCS
 ```
+
+With `fprime-yamcs` after 0.2.4 the plugin starts the emulator:
+
+```
+fprime-yamcs -n --dictionary <dictionary.json> --link-emulator-flight listen:0.0.0.0:50001
+./Ref -a 127.0.0.1 -p 50001
+```
+
+With `fprime-yamcs` 0.2.4 and before:
 
 ```
 fprime-yamcs -n --dictionary <dictionary.json>          # bridge serves TCP 50000
@@ -288,8 +299,10 @@ emulator in `ccsds` mode:
   meanwhile never reach FSW, and the next one after reopening executes.
 - `hold` on the downlink queues telemetry frames and delivers them when the window opens.
 - With `fprime-comm-bridge` in place of the GDS, TM frames leave the bridge as 1024-byte
-  UDP datagrams and a TC frame sent to its UDP port executes on FSW. YAMCS itself was not
-  run.
+  UDP datagrams and a TC frame sent to its UDP port executes on FSW.
+- Started by the plugin under `fprime-yamcs` (a build of its `main` after 0.2.4, YAMCS
+  5.14.2), native Linux: telemetry and events reach YAMCS, a command from YAMCS executes on
+  FSW, and a CFDP class 1 uplink arrives intact, all through the emulator.
 
 ## Development
 
