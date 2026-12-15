@@ -141,7 +141,9 @@ socket read ─▶ unitize ─▶ drop? ─▶ corrupt? ─▶ queue (release ti
   consecutive units, the length drawn uniformly from a generator of its own. Units inside a
   run take no drop decision, and units that `target_types` excludes neither end nor shorten
   it. The log gives `reason` `random` for the first unit of a run and `burst` for the rest.
-  Setting `drop_prob` to 0 ends a run in progress.
+  A run counts units, not time, so it continues after an idle link or a closed window. It
+  ends early on a targeted unit that arrives while `drop_prob` is 0 and on a reseed, and a
+  lower `drop_burst_max` shortens it to at most the new maximum.
 - **Targeting**: `target_types` restricts drop and corruption to frames carrying a packet
   of a listed type; unframed data is then left untouched. The unit is still the frame: a
   TM frame carrying telemetry and events is lost whole when telemetry is targeted.

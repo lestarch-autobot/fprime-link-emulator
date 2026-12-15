@@ -196,7 +196,7 @@ Per-direction settings (`uplink`, `downlink`):
 | `burst_bytes` | Token-bucket depth | 4096 |
 | `latency_s` | Fixed delay | 0 |
 | `jitter_s` | Uniform ± variation of the delay; order is preserved | 0 |
-| `drop_prob` | Probability a unit is dropped (starts a drop burst) | 0 |
+| `drop_prob` | Probability that a unit outside a drop burst is dropped and starts one. With `drop_burst_max` above 1 the loss rate is higher than this value | 0 |
 | `drop_burst_max` | A drop loses 1 to this many consecutive units, the length seeded and uniform | 1 |
 | `corrupt_prob` | Probability a unit has `corrupt_bits` bits inverted | 0 |
 | `corrupt_bits` | Bits inverted per corrupted unit | 1 |

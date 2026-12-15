@@ -116,12 +116,15 @@ class FaultInjector:
 
         A drop begins a burst of 1 to ``drop_burst_max`` consecutive units, the length drawn
         from its own generator: a maximum of 1 leaves the drop decisions unchanged. Units
-        inside a burst take no draw from the drop generator.
+        inside a burst take no draw from the drop generator. A burst has no time limit: it
+        ends on a unit that arrives while ``drop_prob`` is 0, and on a reseed.
         """
         settings = self._settings
         if settings.drop_prob <= 0:
             self._burst_left = 0
             return None
+        # A maximum lowered in the middle of a burst shortens it
+        self._burst_left = min(self._burst_left, settings.drop_burst_max - 1)
         if self._burst_left > 0:
             self._burst_left -= 1
             return "burst"

@@ -15,7 +15,7 @@ ground: {mode: listen, host: 0.0.0.0, port: 50050}
 control: {port: 0}
 mode: raw
 seed: 42
-uplink: {rate_bps: 1000, closed_action: hold}
+uplink: {rate_bps: 1000, closed_action: hold, drop_burst_max: 7}
 downlink: {rate_bps: 2000000, latency_s: 0.25, drop_prob: 0.01, target_types: [TELEM, 2]}
 schedule:
   repeat_period_s: 60
@@ -46,6 +46,7 @@ def test_yaml_and_json_load_identically(tmp_path):
     assert from_yaml.flight.mode == "connect" and from_yaml.ground.port == 50050
     assert from_yaml.seed == 42 and from_yaml.mode == "raw"
     assert from_yaml.uplink.closed_action == "hold"
+    assert from_yaml.uplink.drop_burst_max == 7
     assert from_yaml.downlink.target_types == (1, 2)
     assert from_yaml.schedule["repeat_period_s"] == 60
 

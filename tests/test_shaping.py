@@ -1,5 +1,6 @@
 import io
 import json
+import random
 
 import pytest
 
@@ -159,13 +160,37 @@ def test_drop_burst_of_one_keeps_the_drop_decisions():
             s.ingest(bytes([index]), 0.0)
         return drain(s, 0.0)
 
-    assert run() == run(drop_burst_max=1)
-    assert len(run(drop_burst_max=6)) < len(run())
+    # The decisions of the version without bursts: one draw of the drop generator for each unit
+    reference = random.Random("7/downlink/drop")
+    expected = bytes(index for index in range(200) if reference.random() >= 0.5)
+    assert run() == run(drop_burst_max=1) == expected
+    assert len(run(drop_burst_max=6)) < len(expected)
+
+
+def burst_started(**settings):
+    """Shaper of seed 0 whose first unit was dropped and started a burst with 7 units left."""
+    s = shaper(seed=0, drop_prob=1.0, drop_burst_max=50, **settings)
+    s.ingest(b"a", 0.0)
+    return s
+
+
+def feed(s, data):
+    """One unit for each byte."""
+    for value in data:
+        s.ingest(bytes([value]), 0.0)
+
+
+def test_drop_burst_continues_at_any_drop_probability():
+    s = burst_started()
+    s.settings.drop_prob = 1e-9
+    feed(s, b"bcdefgh")
+    assert drain(s, 0.0) == b""
+    feed(s, b"i")
+    assert drain(s, 0.0) == b"i"
 
 
 def test_drop_burst_ends_when_drops_are_disabled():
-    s = shaper(seed=1, drop_prob=1.0, drop_burst_max=50)
-    s.ingest(b"a", 0.0)
+    s = burst_started()
     s.settings.drop_prob = 0.0
     s.ingest(b"b", 0.0)
     s.settings.drop_prob = 1e-9
@@ -173,11 +198,39 @@ def test_drop_burst_ends_when_drops_are_disabled():
     assert drain(s, 0.0) == b"bc"
 
 
+def test_drop_burst_ends_on_reseed():
+    s = burst_started()
+    s.reseed(0)
+    s.settings.drop_prob = 1e-9
+    s.ingest(b"b", 0.0)
+    assert drain(s, 0.0) == b"b"
+
+
+def test_lower_drop_burst_maximum_shortens_a_burst():
+    s = burst_started()
+    s.settings.drop_prob = 1e-9
+    s.settings.drop_burst_max = 3
+    feed(s, b"bcde")
+    assert drain(s, 0.0) == b"de"
+
+
 def test_drop_burst_skips_untargeted_frames():
-    s = shaper(mode="fprime", seed=2, drop_prob=1.0, drop_burst_max=4, target_types=(1,))
-    s.ingest(frame(1) + frame(2) + frame(1), 0.0)
-    assert drain(s, 0.0) == frame(2)
-    assert s.stats.counters["dropped_units"] == 2
+    stream = io.StringIO()
+    # Seed 4 draws a burst of 3: the frames of type 2 neither end it nor count in it
+    s = shaper(
+        mode="fprime",
+        seed=4,
+        log=EventLog(stream),
+        drop_prob=1.0,
+        drop_burst_max=3,
+        target_types=(1,),
+    )
+    s.ingest(frame(1), 0.0)
+    s.settings.drop_prob = 1e-9
+    s.ingest(frame(2) + frame(2) + frame(1) + frame(1) + frame(1), 0.0)
+    assert drain(s, 0.0) == frame(2) + frame(2) + frame(1)
+    records = [json.loads(line) for line in stream.getvalue().splitlines()]
+    assert [r["reason"] for r in records if r["event"] == "drop"] == ["random", "burst", "burst"]
 
 
 def test_reseed_restarts_sequence():
