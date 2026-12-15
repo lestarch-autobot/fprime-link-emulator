@@ -86,6 +86,8 @@ def test_parse_setting_from_text():
     assert parse_setting("target_types", "none") == ()
     with pytest.raises(ConfigError):
         parse_setting("burst_bytes", "0")
+    with pytest.raises(ConfigError):
+        parse_setting("drop_burst_max", "0")
 
 
 def test_cli_overrides_config(tmp_path):
@@ -153,6 +155,7 @@ def test_set_and_get_each_direction_independently():
         ("burst_bytes", "100", 100),
         ("jitter_s", "0.1", 0.1),
         ("drop_prob", "0.25", 0.25),
+        ("drop_burst_max", "6", 6),
         ("corrupt_prob", "1", 1),
         ("corrupt_bits", "4", 4),
         ("ber", "1e-6", 1e-6),

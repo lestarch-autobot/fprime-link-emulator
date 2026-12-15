@@ -18,7 +18,7 @@ the ground system. Neither flight nor ground code changes; only a port number do
 ```
 
 - Independent uplink and downlink shaping: token-bucket rate limit, latency and jitter,
-  drop probability, bit corruption.
+  drop probability with seeded bursts, bit corruption.
 - Com windows that never close the TCP connections. Outside a window, data is discarded
   (RF outage) or held (back-pressure into FSW). Windows follow a seeded schedule or
   ad-hoc commands.
@@ -196,7 +196,8 @@ Per-direction settings (`uplink`, `downlink`):
 | `burst_bytes` | Token-bucket depth | 4096 |
 | `latency_s` | Fixed delay | 0 |
 | `jitter_s` | Uniform ± variation of the delay; order is preserved | 0 |
-| `drop_prob` | Probability a unit is dropped | 0 |
+| `drop_prob` | Probability a unit is dropped (starts a drop burst) | 0 |
+| `drop_burst_max` | A drop loses 1 to this many consecutive units, the length seeded and uniform | 1 |
 | `corrupt_prob` | Probability a unit has `corrupt_bits` bits inverted | 0 |
 | `corrupt_bits` | Bits inverted per corrupted unit | 1 |
 | `ber` | Bit-error rate applied to every bit | 0 |

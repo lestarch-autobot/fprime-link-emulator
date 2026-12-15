@@ -117,6 +117,69 @@ def test_drop_probability_is_seeded_and_reproducible():
     assert 60 < len(run(7)) < 140
 
 
+def burst_run(seed, burst, units=2000):
+    """Counters of a run, and the drop reasons in order (None for a forwarded unit)."""
+    stream = io.StringIO()
+    s = shaper(seed=seed, log=EventLog(stream), drop_prob=0.05, drop_burst_max=burst)
+    for index in range(units):
+        s.ingest(bytes([index % 256]), float(index))
+        s.poll(float(index), True)
+    records = [json.loads(line) for line in stream.getvalue().splitlines()]
+    return s.stats.counters, [r.get("reason") for r in records if r["event"] in ("drop", "forward")]
+
+
+def test_drop_burst_loses_consecutive_units_up_to_the_maximum():
+    counters, reasons = burst_run(5, 8)
+    # Length of each burst: its "random" drop and the "burst" drops that follow it
+    lengths, current = [], 0
+    for reason in reasons:
+        if reason == "burst":
+            current += 1
+            continue
+        if current:
+            lengths.append(current)
+        current = 1 if reason == "random" else 0
+    if current:
+        lengths.append(current)
+    assert len(lengths) > 20
+    assert min(lengths) >= 1 and max(lengths) <= 8
+    assert len(set(lengths)) > 3  # lengths vary
+    assert counters["dropped_units"] == sum(lengths)
+
+
+def test_drop_burst_is_seeded_and_reproducible():
+    assert burst_run(5, 8) == burst_run(5, 8)
+    assert burst_run(5, 8)[1] != burst_run(6, 8)[1]
+
+
+def test_drop_burst_of_one_keeps_the_drop_decisions():
+    def run(**settings):
+        s = shaper(seed=7, drop_prob=0.5, **settings)
+        for index in range(200):
+            s.ingest(bytes([index]), 0.0)
+        return drain(s, 0.0)
+
+    assert run() == run(drop_burst_max=1)
+    assert len(run(drop_burst_max=6)) < len(run())
+
+
+def test_drop_burst_ends_when_drops_are_disabled():
+    s = shaper(seed=1, drop_prob=1.0, drop_burst_max=50)
+    s.ingest(b"a", 0.0)
+    s.settings.drop_prob = 0.0
+    s.ingest(b"b", 0.0)
+    s.settings.drop_prob = 1e-9
+    s.ingest(b"c", 0.0)
+    assert drain(s, 0.0) == b"bc"
+
+
+def test_drop_burst_skips_untargeted_frames():
+    s = shaper(mode="fprime", seed=2, drop_prob=1.0, drop_burst_max=4, target_types=(1,))
+    s.ingest(frame(1) + frame(2) + frame(1), 0.0)
+    assert drain(s, 0.0) == frame(2)
+    assert s.stats.counters["dropped_units"] == 2
+
+
 def test_reseed_restarts_sequence():
     s = shaper(seed=3, drop_prob=0.5)
     for index in range(50):

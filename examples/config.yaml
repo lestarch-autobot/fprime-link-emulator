@@ -21,6 +21,7 @@ downlink:             # flight -> ground
   latency_s: 0.5      # fixed one-way delay
   jitter_s: 0.05      # uniform +/- variation of the delay (never reorders)
   drop_prob: 0.01     # probability that a frame is dropped
+  drop_burst_max: 1   # a drop loses 1 to this many consecutive frames (seeded, uniform)
   corrupt_prob: 0.0   # probability that a frame has corrupt_bits bits inverted
   corrupt_bits: 1
   ber: 0.0            # independent bit error rate over the whole stream
