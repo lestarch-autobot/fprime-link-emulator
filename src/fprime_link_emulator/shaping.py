@@ -98,6 +98,8 @@ class FaultInjector:
             return random.Random(f"{seed}/{self._direction}/{kind}")
 
         self._drop = generator("drop")
+        self._burst = generator("burst")
+        self._burst_left = 0
         self._corrupt = generator("corrupt")
         self._ber = generator("ber")
         self._jitter = generator("jitter")
@@ -109,9 +111,28 @@ class FaultInjector:
         types = self._settings.target_types
         return not types or (unit.kind == FRAME and any(t in types for t in unit.types))
 
-    def drops(self) -> bool:
-        probability = self._settings.drop_prob
-        return probability > 0 and self._drop.random() < probability
+    def drops(self) -> str | None:
+        """Reason this unit is dropped (``random`` starts a burst, ``burst`` continues it), or None.
+
+        A drop begins a burst of 1 to ``drop_burst_max`` consecutive units, the length drawn
+        from its own generator: a maximum of 1 leaves the drop decisions unchanged. Units
+        inside a burst take no draw from the drop generator. A burst has no time limit: it
+        ends on a unit that arrives while ``drop_prob`` is 0, and on a reseed.
+        """
+        settings = self._settings
+        if settings.drop_prob <= 0:
+            self._burst_left = 0
+            return None
+        # A maximum lowered in the middle of a burst shortens it
+        self._burst_left = min(self._burst_left, settings.drop_burst_max - 1)
+        if self._burst_left > 0:
+            self._burst_left -= 1
+            return "burst"
+        if self._drop.random() >= settings.drop_prob:
+            return None
+        if settings.drop_burst_max > 1:
+            self._burst_left = self._burst.randint(1, settings.drop_burst_max) - 1
+        return "random"
 
     def corruption(self, size: int) -> list[int]:
         """Bit positions to invert in a unit of ``size`` bytes (possibly empty)."""
@@ -230,9 +251,10 @@ class DirectionShaper:
     def _admit(self, unit: Unit, now: float) -> None:
         self.stats.count(unit, "rx")
         if self._faults.targets(unit):
-            if self._faults.drops():
+            reason = self._faults.drops()
+            if reason is not None:
                 self.stats.count(unit, "dropped")
-                self._log_unit("drop", unit, reason="random")
+                self._log_unit("drop", unit, reason=reason)
                 return
             positions = self._faults.corruption(len(unit.data))
             if positions:

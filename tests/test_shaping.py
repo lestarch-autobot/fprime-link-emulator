@@ -1,5 +1,6 @@
 import io
 import json
+import random
 
 import pytest
 
@@ -115,6 +116,121 @@ def test_drop_probability_is_seeded_and_reproducible():
     assert run(7) == run(7)
     assert run(7) != run(8)
     assert 60 < len(run(7)) < 140
+
+
+def burst_run(seed, burst, units=2000):
+    """Counters of a run, and the drop reasons in order (None for a forwarded unit)."""
+    stream = io.StringIO()
+    s = shaper(seed=seed, log=EventLog(stream), drop_prob=0.05, drop_burst_max=burst)
+    for index in range(units):
+        s.ingest(bytes([index % 256]), float(index))
+        s.poll(float(index), True)
+    records = [json.loads(line) for line in stream.getvalue().splitlines()]
+    return s.stats.counters, [r.get("reason") for r in records if r["event"] in ("drop", "forward")]
+
+
+def test_drop_burst_loses_consecutive_units_up_to_the_maximum():
+    counters, reasons = burst_run(5, 8)
+    # Length of each burst: its "random" drop and the "burst" drops that follow it
+    lengths, current = [], 0
+    for reason in reasons:
+        if reason == "burst":
+            current += 1
+            continue
+        if current:
+            lengths.append(current)
+        current = 1 if reason == "random" else 0
+    if current:
+        lengths.append(current)
+    assert len(lengths) > 20
+    assert min(lengths) >= 1 and max(lengths) <= 8
+    assert len(set(lengths)) > 3  # lengths vary
+    assert counters["dropped_units"] == sum(lengths)
+
+
+def test_drop_burst_is_seeded_and_reproducible():
+    assert burst_run(5, 8) == burst_run(5, 8)
+    assert burst_run(5, 8)[1] != burst_run(6, 8)[1]
+
+
+def test_drop_burst_of_one_keeps_the_drop_decisions():
+    def run(**settings):
+        s = shaper(seed=7, drop_prob=0.5, **settings)
+        for index in range(200):
+            s.ingest(bytes([index]), 0.0)
+        return drain(s, 0.0)
+
+    # The decisions of the version without bursts: one draw of the drop generator for each unit
+    reference = random.Random("7/downlink/drop")
+    expected = bytes(index for index in range(200) if reference.random() >= 0.5)
+    assert run() == run(drop_burst_max=1) == expected
+    assert len(run(drop_burst_max=6)) < len(expected)
+
+
+def burst_started(**settings):
+    """Shaper of seed 0 whose first unit was dropped and started a burst with 7 units left."""
+    s = shaper(seed=0, drop_prob=1.0, drop_burst_max=50, **settings)
+    s.ingest(b"a", 0.0)
+    return s
+
+
+def feed(s, data):
+    """One unit for each byte."""
+    for value in data:
+        s.ingest(bytes([value]), 0.0)
+
+
+def test_drop_burst_continues_at_any_drop_probability():
+    s = burst_started()
+    s.settings.drop_prob = 1e-9
+    feed(s, b"bcdefgh")
+    assert drain(s, 0.0) == b""
+    feed(s, b"i")
+    assert drain(s, 0.0) == b"i"
+
+
+def test_drop_burst_ends_when_drops_are_disabled():
+    s = burst_started()
+    s.settings.drop_prob = 0.0
+    s.ingest(b"b", 0.0)
+    s.settings.drop_prob = 1e-9
+    s.ingest(b"c", 0.0)
+    assert drain(s, 0.0) == b"bc"
+
+
+def test_drop_burst_ends_on_reseed():
+    s = burst_started()
+    s.reseed(0)
+    s.settings.drop_prob = 1e-9
+    s.ingest(b"b", 0.0)
+    assert drain(s, 0.0) == b"b"
+
+
+def test_lower_drop_burst_maximum_shortens_a_burst():
+    s = burst_started()
+    s.settings.drop_prob = 1e-9
+    s.settings.drop_burst_max = 3
+    feed(s, b"bcde")
+    assert drain(s, 0.0) == b"de"
+
+
+def test_drop_burst_skips_untargeted_frames():
+    stream = io.StringIO()
+    # Seed 4 draws a burst of 3: the frames of type 2 neither end it nor count in it
+    s = shaper(
+        mode="fprime",
+        seed=4,
+        log=EventLog(stream),
+        drop_prob=1.0,
+        drop_burst_max=3,
+        target_types=(1,),
+    )
+    s.ingest(frame(1), 0.0)
+    s.settings.drop_prob = 1e-9
+    s.ingest(frame(2) + frame(2) + frame(1) + frame(1) + frame(1), 0.0)
+    assert drain(s, 0.0) == frame(2) + frame(2) + frame(1)
+    records = [json.loads(line) for line in stream.getvalue().splitlines()]
+    assert [r["reason"] for r in records if r["event"] == "drop"] == ["random", "burst", "burst"]
 
 
 def test_reseed_restarts_sequence():

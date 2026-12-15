@@ -93,6 +93,7 @@ _SETTING_PARSERS = {
     "latency_s": lambda k, v: _number(k, v, 0),
     "jitter_s": lambda k, v: _number(k, v, 0),
     "drop_prob": lambda k, v: _number(k, v, 0, 1),
+    "drop_burst_max": lambda k, v: _integer(k, v, 1),
     "corrupt_prob": lambda k, v: _number(k, v, 0, 1),
     "corrupt_bits": lambda k, v: _integer(k, v, 1),
     "ber": lambda k, v: _number(k, v, 0, 1),
@@ -119,6 +120,7 @@ class DirectionSettings:
     latency_s: float = 0.0
     jitter_s: float = 0.0
     drop_prob: float = 0.0
+    drop_burst_max: int = 1
     corrupt_prob: float = 0.0
     corrupt_bits: int = 1
     ber: float = 0.0

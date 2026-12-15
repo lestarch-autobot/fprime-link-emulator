@@ -53,6 +53,7 @@ in which the link passes data.
 | LE-035 | The measured maximum loopback throughput shall be recorded in the README. | Inspection |
 | LE-037 | An `fprime-gds` start-up plugin shall start the emulator as a process of the launch when a flight-side endpoint is given, and shall not start the emulator otherwise. | Unit Test |
 | LE-038 | The plugin shall default the ground-side endpoint to the TCP server of the communication adapter selected for the launch. | Unit Test |
+| LE-039 | A drop shall lose a run of consecutive units whose length is drawn, seeded, from 1 to a configured maximum; a maximum of 1 shall leave the drop decisions unchanged. | Unit Test |
 
 ## External References
 
@@ -136,6 +137,13 @@ socket read ─▶ unitize ─▶ drop? ─▶ corrupt? ─▶ queue (release ti
   buffer, as a stalled link would. The same applies while the far endpoint is not connected.
 - **Rate limit**: token bucket in bits per second with a configurable burst. A unit larger
   than the burst is sent once the bucket is full and leaves it in debt.
+- **Drop bursts**: a drop decided by `drop_prob` loses a run of 1 to `drop_burst_max`
+  consecutive units, the length drawn uniformly from a generator of its own. Units inside a
+  run take no drop decision, and units that `target_types` excludes neither end nor shorten
+  it. The log gives `reason` `random` for the first unit of a run and `burst` for the rest.
+  A run counts units, not time, so it continues after an idle link or a closed window. It
+  ends early on a targeted unit that arrives while `drop_prob` is 0 and on a reseed, and a
+  lower `drop_burst_max` shortens it to at most the new maximum.
 - **Targeting**: `target_types` restricts drop and corruption to frames carrying a packet
   of a listed type; unframed data is then left untouched. The unit is still the frame: a
   TM frame carrying telemetry and events is lost whole when telemetry is targeted.
@@ -168,7 +176,7 @@ one JSON object per reply (`{"ok": true, ...}` or `{"ok": false, "error": "..."}
 | `stats reset` | Zero the counters |
 | `help` / `shutdown` | List commands / stop the emulator |
 
-Settings keys: `rate_bps`, `burst_bytes`, `latency_s`, `jitter_s`, `drop_prob`,
+Settings keys: `rate_bps`, `burst_bytes`, `latency_s`, `jitter_s`, `drop_prob`, `drop_burst_max`,
 `corrupt_prob`, `corrupt_bits`, `ber`, `closed_action`, `target_types`.
 
 The channel is unauthenticated: it is an operator console for a test bench. It binds to
@@ -187,7 +195,7 @@ Unit tests (`tests/`), written from the requirements and this design:
 
 | Test file | Requirements | Cases |
 |---|---|---|
-| `test_shaping.py` | LE-004–010, 013, 015, 018, 027, 028, 030, 032, 034 | token bucket: long-run rate, burst, oversize unit, rate change, unlimited; transparency; latency and order under jitter; drop and corruption; bit-error rate; type targeting; discard versus hold; hold release order; seed reproducibility; unit size limit; counters; logged events |
+| `test_shaping.py` | LE-004–010, 013, 015, 018, 027, 028, 030, 032, 034, 039 | token bucket: long-run rate, burst, oversize unit, rate change, unlimited; transparency; latency and order under jitter; drop and corruption; drop bursts: length bound, seed, skipping untargeted frames; bit-error rate; type targeting; discard versus hold; hold release order; seed reproducibility; unit size limit; counters; logged events |
 | `test_framing.py` | LE-029, 031, 033 | F Prime and TM frames: single, split and coalesced; packet types, several per TM frame; garbage before and between frames; bad CRC; oversize length; wrong spacecraft or virtual channel; packet spanning TM frames; fprime-gds type names; fprime-gds missing; stale partial flush; flush on source close |
 | `test_schedule.py` | LE-016, 017, 019 | interval edges; repetition; seeded variation and reproducibility; override, timed override, return to schedule |
 | `test_config_control.py` | LE-019, 021–027 | YAML and JSON load; defaults; each invalid field rejected; loopback default; every command; invalid command, key and value leave state unchanged; event record format; forward suppression |
