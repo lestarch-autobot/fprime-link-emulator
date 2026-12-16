@@ -18,6 +18,7 @@ LOGGER = logging.getLogger("fprime_link_emulator")
 READ_SIZE = 65536
 LOG_FLUSH_INTERVAL_S = 0.5
 WINDOW_POLL_S = 30.0
+LISTEN_RETRY_S = 1.0
 
 # direction -> (source endpoint, destination endpoint)
 ROUTES = {"downlink": ("flight", "ground"), "uplink": ("ground", "flight")}
@@ -75,6 +76,10 @@ class Endpoint:
                 self._server = None
             self.drop(reason)
 
+    @property
+    def allowed(self) -> bool:
+        return self._allowed.is_set()
+
     async def stop(self) -> None:
         if self._task is not None:
             self._task.cancel()
@@ -99,6 +104,9 @@ class Endpoint:
                 reader, writer = await asyncio.open_connection(self.config.host, self.config.port)
             except OSError:
                 await asyncio.sleep(self._reconnect_interval)
+                continue
+            if not self._allowed.is_set():
+                writer.close()  # connected as the link went down
                 continue
             self._lost.clear()
             self._attach(reader, writer)
@@ -254,7 +262,8 @@ class LinkEmulator:
             shaper.source_closed(self._now())
             self._kick[direction].set()
             source.lost(writer)
-            if self.config.propagate_close:
+            # a connection the emulator dropped itself is the link going down, not the peer closing
+            if self.config.propagate_close and source.allowed:
                 destination.drop(reason="peer closed")
 
     async def _sender(self, direction: str) -> None:
@@ -308,16 +317,26 @@ class LinkEmulator:
                 for kick in self._kick.values():
                     kick.set()
             down = window.is_down(now)
+            retry = False
             if down != self._flight_down:
-                self._flight_down = down
-                self.log.event("flight_link", state="down" if down else "up")
-                LOGGER.info("flight link %s", "down" if down else "up")
-                await self.endpoints["flight"].set_allowed(not down)
-                for kick in self._kick.values():
-                    kick.set()
+                try:
+                    await self.endpoints["flight"].set_allowed(not down)
+                except OSError as error:
+                    # the flight port could not be listened on again: stay down and try again
+                    retry = True
+                    self.log.event("flight_link", state="down", error=str(error))
+                    LOGGER.error("flight link cannot come up: %s", error)
+                else:
+                    self._flight_down = down
+                    self.log.event("flight_link", state="down" if down else "up")
+                    LOGGER.info("flight link %s", "down" if down else "up")
+                    for kick in self._kick.values():
+                        kick.set()
             change = window.next_change(now)
             # a pass plan changes on the wall clock: wake often enough to follow a clock step
             timeout = None if change is None else min(WINDOW_POLL_S, max(0.001, change - now))
+            if retry:
+                timeout = LISTEN_RETRY_S if timeout is None else min(timeout, LISTEN_RETRY_S)
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._window_kick.wait(), timeout)
 

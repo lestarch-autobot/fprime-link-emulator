@@ -248,6 +248,9 @@ Integration tests (`tests/test_integration.py`), real sockets on loopback:
 | After an open-loop pass nothing is forwarded and both connections stay up | LE-044, 045 |
 | After a closed-loop pass the flight connection closes and is refused, the ground connection stays, and at the next pass flight reconnects and receives nothing sent in the gap | LE-044, 045 |
 | A window override restores a refused flight connection | LE-047 |
+| The closed-loop drop is not propagated to the ground with `propagate_close` set | LE-044 |
+| A flight endpoint that connects out is closed and does not reconnect until the next pass | LE-044 |
+| A flight port taken in the gap is listened on again once it is free | LE-044 |
 
 System check (manual, recorded in the README): the `Ref` deployment and `fprime-gds` with
 the emulator between them; commands and telemetry pass, a closed window stops telemetry
