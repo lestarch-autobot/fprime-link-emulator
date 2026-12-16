@@ -40,6 +40,8 @@ class Endpoint:
         self.writer: asyncio.StreamWriter | None = None
         self.connected = asyncio.Event()
         self._lost = asyncio.Event()
+        self._allowed = asyncio.Event()
+        self._allowed.set()
         self._reconnect_interval = reconnect_interval_s
         self._log = log
         self._server: asyncio.AbstractServer | None = None
@@ -47,13 +49,31 @@ class Endpoint:
 
     async def start(self) -> None:
         if self.config.mode == "listen":
-            self._server = await asyncio.start_server(
-                self._accepted, self.config.host, self.config.port
-            )
-            self.port = self._server.sockets[0].getsockname()[1]
+            await self._listen(self.config.port)
         else:
             self.port = self.config.port
             self._task = asyncio.create_task(self._connect_loop())
+
+    async def _listen(self, port: int) -> None:
+        self._server = await asyncio.start_server(self._accepted, self.config.host, port)
+        self.port = self._server.sockets[0].getsockname()[1]
+
+    async def set_allowed(self, allowed: bool, reason: str = "link down") -> None:
+        """Allow or refuse the connection of this endpoint. Refused, the current connection is
+        dropped and no other is accepted or made: the peer sees the link go and stay down."""
+        if allowed == self._allowed.is_set():
+            return
+        if allowed:
+            if self.config.mode == "listen":
+                assert self.port is not None
+                await self._listen(self.port)
+            self._allowed.set()
+        else:
+            self._allowed.clear()
+            if self._server is not None:
+                self._server.close()
+                self._server = None
+            self.drop(reason)
 
     async def stop(self) -> None:
         if self._task is not None:
@@ -67,10 +87,14 @@ class Endpoint:
             await self._server.wait_closed()
 
     async def _accepted(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if not self._allowed.is_set():
+            writer.close()  # accepted as the listener closed
+            return
         self._attach(reader, writer)
 
     async def _connect_loop(self) -> None:
         while True:
+            await self._allowed.wait()
             try:
                 reader, writer = await asyncio.open_connection(self.config.host, self.config.port)
             except OSError:
@@ -113,6 +137,7 @@ class Endpoint:
         return {
             "mode": self.config.mode,
             "address": f"{self.config.host}:{self.port}",
+            "allowed": self._allowed.is_set(),
             "connected": self.writer is not None,
             "peer": _peer(self.writer) if self.writer is not None else None,
         }
@@ -139,6 +164,7 @@ class LinkEmulator:
         self._space = {direction: asyncio.Event() for direction in DIRECTIONS}
         self._paused = dict.fromkeys(DIRECTIONS, False)
         self._window_kick = asyncio.Event()
+        self._flight_down = False
         self._stop = asyncio.Event()
         self._tasks: list[asyncio.Task[None]] = []
 
@@ -237,9 +263,12 @@ class LinkEmulator:
         kick = self._kick[direction]
         space = self._space[direction]
         while True:
-            await destination.connected.wait()
             writer = destination.writer
-            assert writer is not None
+            if writer is None:
+                if not (self._flight_down and destination is self.endpoints["flight"]):
+                    await destination.connected.wait()
+                    continue
+                # the flight link is down: keep discarding, so that nothing waits for the next pass
             kick.clear()
             now = self._now()
             # While reading is paused a partial frame is expected to wait; only release it
@@ -249,7 +278,10 @@ class LinkEmulator:
             chunks, wake = shaper.poll(now, self.core.window.is_open(now))
             if not shaper.full:
                 space.set()
+            if chunks and writer is None:
+                continue
             if chunks:
+                assert writer is not None
                 try:
                     writer.write(b"".join(chunks))
                     await writer.drain()
@@ -273,6 +305,14 @@ class LinkEmulator:
                 name = "open" if state else "closed"
                 self.log.event("window", state=name, source=window.source(now))
                 LOGGER.info("com window %s (%s)", name, window.source(now))
+                for kick in self._kick.values():
+                    kick.set()
+            down = window.is_down(now)
+            if down != self._flight_down:
+                self._flight_down = down
+                self.log.event("flight_link", state="down" if down else "up")
+                LOGGER.info("flight link %s", "down" if down else "up")
+                await self.endpoints["flight"].set_allowed(not down)
                 for kick in self._kick.values():
                     kick.set()
             change = window.next_change(now)

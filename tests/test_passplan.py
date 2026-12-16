@@ -215,3 +215,74 @@ def test_a_pass_name_is_a_plain_unique_word(name):
 def test_days_past_the_last_date_are_refused(capsys):
     assert plan_main(["--start", "9999-12-31", "--days", "2", "--timezone", ZONE]) == 2
     assert "last date" in capsys.readouterr().err
+
+
+def test_loop_and_radio_stop_are_seeded_and_do_not_move_the_passes():
+    def passes(**rules):
+        return parse_passes(generate(DAY, 40, 7, ZONE, Rules(**rules)))
+
+    plan = passes()
+    assert plan == passes()
+    assert {item.loop for item in plan} == {"open", "closed"}
+    early = [item for item in plan if item.radio_end is not None]
+    assert early and len(early) < len(plan)
+    for item in early:
+        assert item.kind != "morning" and item.start < item.radio_end < item.end
+        assert item.stop == item.radio_end
+    never = passes(closed_loop_chance=0, early_stop_chance=0)
+    assert {item.loop for item in never} == {"open"}
+    assert all(item.radio_end is None and item.stop == item.end for item in never)
+    assert [(a.start, a.end) for a in plan] == [(b.start, b.end) for b in never]
+    always = passes(closed_loop_chance=1, early_stop_chance=1)
+    assert {item.loop for item in always} == {"closed"}
+    assert all((item.radio_end is None) == (item.kind == "morning") for item in always)
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"loop": "half"},
+        {"radio_end": "2026-12-16T08:00:10+00:00"},  # not after the start
+        {"radio_end": "2026-12-16T08:00:21+00:00"},  # after the end
+        {"radio_end": "2026-12-16T08:00:15"},
+    ],
+)
+def test_a_bad_loop_or_radio_stop_is_refused(extra):
+    plan = _plan(("2026-12-16T08:00:10+00:00", "2026-12-16T08:00:20+00:00"))
+    plan["passes"][0].update(extra)
+    with pytest.raises(ConfigError):
+        parse_passes(plan)
+
+
+@pytest.mark.parametrize("rules", [{"closed_loop_chance": 1.5}, {"early_stop_chance": -1},
+                                   {"early_stop_fraction": [0.5, 1]},
+                                   {"early_stop_fraction": [0, 0.5]}])  # fmt: skip
+def test_loop_rules_are_checked(rules):
+    with pytest.raises(ConfigError):
+        Rules.from_dict(rules)
+
+
+def test_radio_stop_closes_early_and_a_closed_loop_pass_takes_the_link_down():
+    wall = [0.0]
+    base = dt.datetime(2026, 12, 16, 8, tzinfo=dt.timezone.utc).timestamp()
+    plan = _plan(
+        ("2026-12-16T08:00:10+00:00", "2026-12-16T08:00:20+00:00"),
+        ("2026-12-16T08:01:00+00:00", "2026-12-16T08:02:00+00:00"),
+        ("2026-12-16T08:03:00+00:00", "2026-12-16T08:04:00+00:00"),
+    )
+    plan["passes"][0].update(loop="closed", radio_end="2026-12-16T08:00:15+00:00")
+    plan["passes"][1].update(loop="open")
+    plan["passes"][2].update(loop="closed")
+    schedule = PassPlanSchedule.from_dict(plan, wall_clock=lambda: wall[0])
+    states = {}
+    for offset in (0, 10, 14.9, 15, 20, 59, 60, 119, 120, 179, 180, 240, 1000):
+        wall[0] = base + offset
+        states[offset] = (schedule.is_open(0.0), schedule.is_down(0.0))
+    assert states == {
+        0: (False, False), 10: (True, False), 14.9: (True, False), 15: (False, True),
+        20: (False, True), 59: (False, True), 60: (True, False), 119: (True, False),
+        120: (False, False), 179: (False, False), 180: (True, False), 240: (False, True),
+        1000: (False, True),
+    }  # fmt: skip
+    wall[0] = base + 12
+    assert schedule.next_change(100.0) == pytest.approx(103.0)

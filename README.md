@@ -19,9 +19,10 @@ the ground system. Neither flight nor ground code changes; only a port number do
 
 - Independent uplink and downlink shaping: token-bucket rate limit, latency and jitter,
   drop probability with seeded bursts, bit corruption.
-- Com windows that never close the TCP connections. Outside a window, data is discarded
-  (RF outage) or held (back-pressure into FSW). Windows follow a seeded schedule or
-  ad-hoc commands.
+- Com windows. Outside a window, data is discarded (RF outage) or held (back-pressure
+  into FSW) and the TCP connections stay up. Windows follow a seeded schedule or ad-hoc
+  commands. A pass plan can also end a pass closed-loop: the flight connection is dropped
+  and refused until the next pass, so flight software sees the link go.
 - Commandable while running; every setting in the configuration file is also a command.
 - A timestamped JSON-lines log of every forward, drop, corruption and window change, and
   counters per direction and per packet type.
@@ -251,14 +252,30 @@ Each day has a short morning pass, 0 to 3 short passes and a long evening pass:
 | `evening_start_h` | Local hour the evening pass starts | `[18, 19]` |
 | `evening_minutes` | Length of the evening pass | `[60, 90]` |
 | `min_gap_minutes` | Least time between two passes | `30` |
+| `closed_loop_chance` | Chance, 0 to 1, that a pass is closed-loop | `0.5` |
+| `early_stop_chance` | Chance that the radio of a short or evening pass stops before its end | `0.25` |
+| `early_stop_fraction` | Part of the pass that runs before an early stop | `[0.5, 0.9]` |
+
+Each pass has a `loop` and may have a `radio_end`:
+
+| Field | Meaning |
+|---|---|
+| `loop: open` | When the pass is over, data is discarded and both TCP connections stay up: flight software is told nothing and sends into the void. The default of a pass written by hand. |
+| `loop: closed` | When the pass is over, the flight connection is closed and connections from flight are refused (a listening endpoint stops listening, a connecting endpoint stops connecting) until the next pass starts. Data for flight is discarded meanwhile. The ground connection stays up. |
+| `radio_end` | The time the radio stops, after `start` and not after `end`. The pass is over then, not at `end`. `end` stays the planned end, the only one the operations team may schedule from: an early stop is a surprise to flight. |
+
+`status` reports `flight_link` `down` while the flight connection is refused. A `window`
+command overrides the plan and only discards; it brings a refused flight connection back.
+The loop and radio stop are drawn from the seed and date apart from the pass times, so
+changing the three rules above never moves a pass.
 
 The passes of a day depend on the seed, the date and the rules only, so tomorrow's plan
 repeats today's passes for the days both cover. Times are ISO 8601 with a UTC offset and
 are compared with the wall clock of the emulator's computer, which must agree with the
 clock of flight software. Start hours are local hours on every day, also on a day with a
 daylight-saving change. A plan may also be written by hand: `pass_plan: 1`, a `timezone` and a list of
-`passes`, each with `start` and `end`, and optionally a `kind` and a unique `name` of
-letters, digits, `.`, `_` and `-`. Rules that could give passes closer than the gap, also
+`passes`, each with `start` and `end`, and optionally a `kind`, a `loop`, a `radio_end` and a
+unique `name` of letters, digits, `.`, `_` and `-`. Rules that could give passes closer than the gap, also
 from one day to the next, are refused. See [examples/pass-plan.yaml](examples/pass-plan.yaml).
 
 ## Runtime control

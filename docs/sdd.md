@@ -58,6 +58,10 @@ in which the link passes data.
 | LE-041 | The passes of a day in a pass plan shall depend on the seed, the date and the rules only. | Unit Test |
 | LE-042 | The proxy shall accept a pass plan as its schedule and open the window only inside the plan's passes, by the wall clock. | Unit Test |
 | LE-043 | A pass plan whose passes overlap, are out of order, lack a UTC offset, repeat a name, or name no time zone or an unknown one shall be rejected, and the generator shall refuse rules that can give such a plan. | Unit Test |
+| LE-044 | Each pass of a pass plan shall be open-loop or closed-loop. After an open-loop pass the proxy shall discard data and keep both connections. After a closed-loop pass the proxy shall close the flight connection, refuse connections from flight and discard data for flight until the next pass starts, and keep the ground connection. | Unit Test |
+| LE-045 | A pass may name a time before its planned end at which its radio stops; the pass shall be over at that time. | Unit Test |
+| LE-046 | The generator shall draw the loop of each pass and the early radio stop of short and evening passes from the seed and the date, at configured chances, without changing the pass times of that seed. | Unit Test |
+| LE-047 | An operator window override shall not take the flight connection down, and shall restore a refused one. | Unit Test |
 
 ## External References
 
@@ -176,6 +180,19 @@ each call, which is the one place the core reads it (`EmulatorCore.wall_clock`),
 a plan of several days must follow the clock flight software uses. A new seed does not
 change a loaded plan.
 
+Each pass is open-loop or closed-loop (`loop`) and may stop its radio before the planned
+end (`radio_end`); the window closes at the radio stop. Open-loop is the plain closed
+window: discard, connections kept, flight told nothing. After a closed-loop pass the plan
+also reports the flight link down (`PassPlanSchedule.is_down`) until the next pass starts.
+The window task then tells the flight endpoint to refuse its connection
+(`Endpoint.set_allowed`): the current connection is closed, a listening endpoint closes
+its listener and a connecting endpoint stops connecting, so flight software sees the loss
+and cannot reconnect. The sender toward flight keeps polling its shaper while the link is
+down, so data from the ground is discarded and nothing waits for the next pass. The link
+is not down before the first pass of a plan, and never under an operator override. The
+loop and radio stop come from a second generator (seed and date), so they do not disturb
+the pass times.
+
 ### Control channel
 
 Line-oriented text over TCP (loopback by default) or a Unix socket. One command per line,
@@ -214,7 +231,7 @@ Unit tests (`tests/`), written from the requirements and this design:
 | `test_shaping.py` | LE-004–010, 013, 015, 018, 027, 028, 030, 032, 034, 039 | token bucket: long-run rate, burst, oversize unit, rate change, unlimited; transparency; latency and order under jitter; drop and corruption; drop bursts: length bound, seed, skipping untargeted frames; bit-error rate; type targeting; discard versus hold; hold release order; seed reproducibility; unit size limit; counters; logged events |
 | `test_framing.py` | LE-029, 031, 033 | F Prime and TM frames: single, split and coalesced; packet types, several per TM frame; garbage before and between frames; bad CRC; oversize length; wrong spacecraft or virtual channel; packet spanning TM frames; fprime-gds type names; fprime-gds missing; stale partial flush; flush on source close |
 | `test_schedule.py` | LE-016, 017, 019 | interval edges; repetition; seeded variation and reproducibility; override, timed override, return to schedule |
-| `test_passplan.py` | LE-040–043 | every day has a morning and an evening pass and 0 to 3 short passes within the rule ranges and the gap; a day is the same in overlapping plans; short passes that do not fit are dropped; daylight-saving change; invalid rules and plans rejected; open only inside a pass by the wall clock; the core loads a plan and keeps it on a new seed; the command writes YAML and JSON the emulator reads |
+| `test_passplan.py` | LE-040–046 | loop and radio stop seeded, both loops drawn, early stops only on short and evening passes and inside the pass, pass times unchanged by the chances; bad loop, radio stop and chances rejected; the window closes at the radio stop and the link is down only after a closed-loop pass; every day has a morning and an evening pass and 0 to 3 short passes within the rule ranges and the gap; a day is the same in overlapping plans; short passes that do not fit are dropped; daylight-saving change; invalid rules and plans rejected; open only inside a pass by the wall clock; the core loads a plan and keeps it on a new seed; the command writes YAML and JSON the emulator reads |
 | `test_config_control.py` | LE-019, 021–027 | YAML and JSON load; defaults; each invalid field rejected; loopback default; every command; invalid command, key and value leave state unchanged; event record format; forward suppression |
 | `test_gds_plugin.py` | LE-037, 038 | registered as a `gds_app` plugin; no flight endpoint starts nothing; ground endpoint from the `ip` and `tcp-fast-server` adapters; explicit options passed on; adapter without a TCP server; each invalid option rejected |
 
@@ -228,6 +245,9 @@ Integration tests (`tests/test_integration.py`), real sockets on loopback:
 | Hold mode stops reading at the buffer limit, then delivers in order | LE-014, 015 |
 | Control channel commands over a socket while data flows | LE-020–022 |
 | Rate limit observed end to end | LE-005 |
+| After an open-loop pass nothing is forwarded and both connections stay up | LE-044, 045 |
+| After a closed-loop pass the flight connection closes and is refused, the ground connection stays, and at the next pass flight reconnects and receives nothing sent in the gap | LE-044, 045 |
+| A window override restores a refused flight connection | LE-047 |
 
 System check (manual, recorded in the README): the `Ref` deployment and `fprime-gds` with
 the emulator between them; commands and telemetry pass, a closed window stops telemetry

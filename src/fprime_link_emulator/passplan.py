@@ -28,7 +28,8 @@ MAX_SHORT_PASSES = 24
 # A name is written into file names, commands and generated sources by the tools that read a plan
 NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _PLAN_KEYS = ("pass_plan", "seed", "timezone", "rules", "passes")
-_PASS_KEYS = ("name", "kind", "start", "end")
+LOOPS = ("open", "closed")
+_PASS_KEYS = ("name", "kind", "start", "end", "loop", "radio_end")
 
 
 @dataclass(frozen=True)
@@ -42,6 +43,12 @@ class Rules:
     evening_start_h: tuple[float, float] = (18.0, 19.0)
     evening_minutes: tuple[float, float] = (60.0, 90.0)
     min_gap_minutes: float = 30.0
+    # chance that a pass is closed-loop: at its end the flight connection is dropped as well
+    closed_loop_chance: float = 0.5
+    # chance that the radio of a short or evening pass stops before the planned end, and when:
+    # the part of the pass that has run, as a fraction of its length
+    early_stop_chance: float = 0.25
+    early_stop_fraction: tuple[float, float] = (0.5, 0.9)
 
     @classmethod
     def from_dict(cls, data: Any) -> Rules:
@@ -52,6 +59,9 @@ class Rules:
         for name, value in data.items():
             where = f"rules.{name}"
             if name == "min_gap_minutes":
+                values[name] = _number(where, value, 0)
+                continue
+            if name.endswith("_chance"):
                 values[name] = _number(where, value, 0)
                 continue
             if not isinstance(value, (list, tuple)) or len(value) != 2:
@@ -71,6 +81,11 @@ class Rules:
         for name in ("morning_minutes", "short_minutes", "evening_minutes"):
             if getattr(self, name)[0] <= 0:
                 raise ConfigError(f"rules.{name}: a pass must last longer than 0 minutes")
+        for name in ("closed_loop_chance", "early_stop_chance"):
+            if getattr(self, name) > 1:
+                raise ConfigError(f"rules.{name}: a chance is from 0 to 1")
+        if not 0 < self.early_stop_fraction[0] <= self.early_stop_fraction[1] < 1:
+            raise ConfigError("rules.early_stop_fraction: expected fractions above 0 and below 1")
         if self.short_count[1] > MAX_SHORT_PASSES:
             raise ConfigError(f"rules.short_count: at most {MAX_SHORT_PASSES} short passes a day")
         if self.evening_start_h[1] + self.evening_minutes[1] / 60 > 24:
@@ -96,14 +111,28 @@ class Pass:
     kind: str
     start: dt.datetime
     end: dt.datetime
+    # "closed": the link reports its loss, the flight connection is dropped when the radio stops and
+    # refused until the next pass. "open": data is discarded and the flight side is told nothing.
+    loop: str = "open"
+    # When the radio stops, if before the planned end. The flight plan knows the planned end only.
+    radio_end: dt.datetime | None = None
+
+    @property
+    def stop(self) -> dt.datetime:
+        """When the link is lost: the radio stop, else the planned end."""
+        return self.radio_end if self.radio_end is not None else self.end
 
     def as_dict(self) -> dict[str, str]:
-        return {
+        data = {
             "name": self.name,
             "kind": self.kind,
             "start": self.start.isoformat(),
             "end": self.end.isoformat(),
+            "loop": self.loop,
         }
+        if self.radio_end is not None:
+            data["radio_end"] = self.radio_end.isoformat()
+        return data
 
 
 def _zone(name: str) -> ZoneInfo:
@@ -148,12 +177,26 @@ def day_passes(day: dt.date, seed: int, zone: ZoneInfo, rules: Rules) -> list[Pa
         start = span_start + offset + used
         shorts.append((start, start + duration))
         used += duration + gap
-    passes = [Pass(f"{day.isoformat()}-morning", "morning", *span(*morning))]
+    # a generator of its own: the loop and radio stop of a pass do not move the pass times of a seed
+    link = random.Random(f"{seed}/passlink/{day.isoformat()}")
+
+    def build(name: str, kind: str, start: float, end: float) -> Pass:
+        first, last = span(start, end)
+        closed, early = link.random() < rules.closed_loop_chance, link.random()
+        fraction = link.uniform(*rules.early_stop_fraction)
+        radio_end = None
+        if kind != "morning" and early < rules.early_stop_chance:
+            seconds = round((last - first).total_seconds() * fraction)
+            if 0 < seconds < (last - first).total_seconds():
+                radio_end = (first + dt.timedelta(seconds=seconds)).astimezone(zone)
+        return Pass(f"{day.isoformat()}-{name}", kind, first, last, LOOPS[closed], radio_end)
+
+    passes = [build("morning", "morning", *morning)]
     passes += [
-        Pass(f"{day.isoformat()}-short-{index + 1}", "short", *span(start, end))
+        build(f"short-{index + 1}", "short", start, end)
         for index, (start, end) in enumerate(shorts)
     ]
-    passes.append(Pass(f"{day.isoformat()}-evening", "evening", *span(*evening)))
+    passes.append(build("evening", "evening", *evening))
     return passes
 
 
@@ -205,8 +248,11 @@ def parse_passes(data: Any) -> list[Pass]:
         item = _mapping(where, item)
         _reject_unknown(where, item, _PASS_KEYS)
         times = []
-        for key in ("start", "end"):
+        for key in ("start", "end", "radio_end"):
             value = item.get(key)
+            if key == "radio_end" and value is None:
+                times.append(None)
+                continue
             if isinstance(value, str):
                 try:
                     value = dt.datetime.fromisoformat(value)
@@ -228,7 +274,12 @@ def parse_passes(data: Any) -> list[Pass]:
             raise ConfigError(f"{where}.name: expected letters, digits, '.', '_' and '-'")
         if any(name == other.name for other in passes):
             raise ConfigError(f"{where}.name: {name!r} is the name of an earlier pass")
-        passes.append(Pass(name, kind, times[0], times[1]))
+        if times[2] is not None and not times[0] < times[2] <= times[1]:
+            raise ConfigError(f"{where}.radio_end: expected a time after start and not after end")
+        loop = item.get("loop", "open")
+        if loop not in LOOPS:
+            raise ConfigError(f"{where}.loop: expected one of {', '.join(LOOPS)}")
+        passes.append(Pass(name, kind, times[0], times[1], loop, times[2]))
     return passes
 
 
@@ -237,7 +288,9 @@ def load_plan(path: str | Path) -> list[Pass]:
 
 
 class PassPlanSchedule:
-    """Com-window schedule of a pass plan: open inside a pass, closed outside.
+    """Com-window schedule of a pass plan: open inside a pass until its radio stops, closed outside.
+
+    After a closed-loop pass the link is down as well (``is_down``) until the next pass starts.
 
     Passes are wall-clock times. ``now`` of each call is the caller's clock; the wall clock
     is read at each call, so the two may drift apart over a plan of several days.
@@ -245,7 +298,7 @@ class PassPlanSchedule:
 
     def __init__(self, passes: list[Pass], wall_clock: Callable[[], float] = time.time) -> None:
         self.passes = list(passes)
-        self._edges = [(item.start.timestamp(), item.end.timestamp()) for item in passes]
+        self._edges = [(item.start.timestamp(), item.stop.timestamp()) for item in passes]
         self._wall_clock = wall_clock
 
     @classmethod
@@ -254,7 +307,7 @@ class PassPlanSchedule:
 
     def as_dict(self) -> dict[str, Any]:
         wall = self._wall_clock()
-        current = next((item for item in self.passes if item.end.timestamp() > wall), None)
+        current = next((item for item in self.passes if item.stop.timestamp() > wall), None)
         return {
             "pass_plan": PLAN_VERSION,
             "passes": len(self.passes),
@@ -264,6 +317,16 @@ class PassPlanSchedule:
     def is_open(self, now: float) -> bool:
         wall = self._wall_clock()
         return any(start <= wall < end for start, end in self._edges)
+
+    def is_down(self, now: float) -> bool:
+        """True between the radio stop of a closed-loop pass and the start of the next pass."""
+        wall = self._wall_clock()
+        if any(start <= wall < end for start, end in self._edges):
+            return False
+        ended = [
+            item for item, (_, end) in zip(self.passes, self._edges, strict=True) if end <= wall
+        ]
+        return bool(ended) and ended[-1].loop == "closed"
 
     def next_change(self, now: float) -> float | None:
         wall = self._wall_clock()
