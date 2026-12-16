@@ -227,6 +227,40 @@ from when it was loaded; `repeat_period_s` repeats it. `start_jitter_s` and
 `duration_jitter_s` vary each window by a seeded random amount, so a seed reproduces a
 run. See [examples/schedule.yaml](examples/schedule.yaml).
 
+### Pass plans
+
+A pass plan is a schedule of dated passes, for a run of several days. One file serves the
+emulator and the operations team: the emulator opens the window only inside the passes and
+discards (or holds, `closed_action`) everything outside them; the team schedules flight
+activity from the same times.
+
+```sh
+fprime-link-emulator-plan --start 2026-12-16 --days 3 --seed 1 \
+    --timezone America/Los_Angeles -o pass-plan.yaml
+fprime-link-emulator --schedule pass-plan.yaml ...        # or: -ctl schedule load pass-plan.yaml
+```
+
+Each day has a short morning pass, 0 to 3 short passes and a long evening pass:
+
+| Rule (`--rules` file) | Meaning | Default |
+|---|---|---|
+| `morning_start_h` | Local hour the morning pass starts, `[lowest, highest]` | `[7.5, 8.5]` |
+| `morning_minutes` | Length of the morning pass | `[8, 12]` |
+| `short_count` | Number of short passes | `[0, 3]` |
+| `short_minutes` | Length of a short pass | `[15, 30]` |
+| `evening_start_h` | Local hour the evening pass starts | `[18, 19]` |
+| `evening_minutes` | Length of the evening pass | `[60, 90]` |
+| `min_gap_minutes` | Least time between two passes | `30` |
+
+The passes of a day depend on the seed, the date and the rules only, so tomorrow's plan
+repeats today's passes for the days both cover. Times are ISO 8601 with a UTC offset and
+are compared with the wall clock of the emulator's computer, which must agree with the
+clock of flight software. Start hours are local hours on every day, also on a day with a
+daylight-saving change. A plan may also be written by hand: `pass_plan: 1`, a `timezone` and a list of
+`passes`, each with `start` and `end`, and optionally a `kind` and a unique `name` of
+letters, digits, `.`, `_` and `-`. Rules that could give passes closer than the gap, also
+from one day to the next, are refused. See [examples/pass-plan.yaml](examples/pass-plan.yaml).
+
 ## Runtime control
 
 The control channel takes one text command per line and answers each with one line of

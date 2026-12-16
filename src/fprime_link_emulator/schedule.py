@@ -4,9 +4,12 @@ from __future__ import annotations
 
 import random
 from dataclasses import dataclass
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from .config import ConfigError, _mapping, _number, _reject_unknown
+
+if TYPE_CHECKING:
+    from .passplan import PassPlanSchedule
 
 _ENTRY_KEYS = ("start_s", "duration_s", "start_jitter_s", "duration_jitter_s")
 
@@ -128,12 +131,12 @@ class WindowController:
     """Com-window state: operator override, else the schedule, else open."""
 
     def __init__(self) -> None:
-        self.schedule: WindowSchedule | None = None
+        self.schedule: WindowSchedule | PassPlanSchedule | None = None
         self._override: bool | None = None
         self._override_until: float | None = None
         self._last_state: bool | None = None
 
-    def set_schedule(self, schedule: WindowSchedule | None) -> None:
+    def set_schedule(self, schedule: WindowSchedule | PassPlanSchedule | None) -> None:
         self.schedule = schedule
 
     def set_override(self, is_open: bool, now: float, duration_s: float | None = None) -> None:

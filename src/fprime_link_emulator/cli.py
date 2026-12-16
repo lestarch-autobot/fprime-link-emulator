@@ -49,7 +49,7 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--control", metavar="HOST:PORT|unix:PATH|off", help=f"control channel ({DEFAULT_CONTROL})"
     )
-    parser.add_argument("--schedule", metavar="FILE", help="com-window schedule file")
+    parser.add_argument("--schedule", metavar="FILE", help="com-window schedule or pass plan file")
     parser.add_argument(
         "--log-file", metavar="FILE", help="event log (JSON lines); 'none' disables"
     )
