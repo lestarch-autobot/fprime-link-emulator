@@ -256,7 +256,7 @@ The passes of a day depend on the seed, the date and the rules only, so tomorrow
 repeats today's passes for the days both cover. Times are ISO 8601 with a UTC offset and
 are compared with the wall clock of the emulator's computer, which must agree with the
 clock of flight software. Start hours are local hours on every day, also on a day with a
-daylight-saving change. A plan may also be written by hand: `pass_plan: 1` and a list of
+daylight-saving change. A plan may also be written by hand: `pass_plan: 1`, a `timezone` and a list of
 `passes`, each with `start` and `end`, and optionally a `kind` and a unique `name` of
 letters, digits, `.`, `_` and `-`. Rules that could give passes closer than the gap, also
 from one day to the next, are refused. See [examples/pass-plan.yaml](examples/pass-plan.yaml).

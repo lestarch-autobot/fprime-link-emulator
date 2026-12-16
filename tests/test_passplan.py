@@ -81,6 +81,7 @@ def test_rules_are_checked(rules):
 def _plan(*times):
     return {
         "pass_plan": 1,
+        "timezone": "UTC",
         "passes": [{"start": start, "end": end} for start, end in times],
     }
 
@@ -194,6 +195,7 @@ def test_rules_that_can_give_a_plan_that_does_not_load_are_refused(rules):
         {"pass_plan": 1.0},
         {"timezone": "Nowhere"},
         {"timezone": 8},
+        {"timezone": None},
     ],
 )
 def test_a_plan_with_a_wrong_version_or_time_zone_is_refused(change):
@@ -208,3 +210,8 @@ def test_a_pass_name_is_a_plain_unique_word(name):
     plan["passes"][0]["name"] = name
     with pytest.raises(ConfigError):
         parse_passes(plan)
+
+
+def test_days_past_the_last_date_are_refused(capsys):
+    assert plan_main(["--start", "9999-12-31", "--days", "2", "--timezone", ZONE]) == 2
+    assert "last date" in capsys.readouterr().err

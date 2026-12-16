@@ -193,10 +193,9 @@ def parse_passes(data: Any) -> list[Pass]:
         raise ConfigError(
             f"pass_plan: expected version {PLAN_VERSION}, got {data.get('pass_plan')!r}"
         )
-    if "timezone" in data:
-        if not isinstance(data["timezone"], str):
-            raise ConfigError("timezone: expected the name of a time zone")
-        _zone(data["timezone"])
+    if not isinstance(data.get("timezone"), str):
+        raise ConfigError("timezone: expected the name of a time zone")
+    _zone(data["timezone"])
     items = data.get("passes")
     if not isinstance(items, list):
         raise ConfigError("passes: expected a list of passes")
@@ -310,6 +309,9 @@ def plan_main(argv: list[str] | None = None) -> int:
         rules = Rules.from_dict(load_document(args.rules)) if args.rules else Rules()
         plan = generate(first, _integer("--days", args.days, 1), _integer("--seed", args.seed, 0),
                         args.timezone, rules)  # fmt: skip
+    except OverflowError:
+        print("fprime-link-emulator-plan: the days planned run past the last date", file=sys.stderr)
+        return 2
     except ConfigError as error:
         print(f"fprime-link-emulator-plan: {error}", file=sys.stderr)
         return 2
