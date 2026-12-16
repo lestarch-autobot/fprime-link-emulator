@@ -17,6 +17,7 @@ LOGGER = logging.getLogger("fprime_link_emulator")
 
 READ_SIZE = 65536
 LOG_FLUSH_INTERVAL_S = 0.5
+WINDOW_POLL_S = 30.0
 
 # direction -> (source endpoint, destination endpoint)
 ROUTES = {"downlink": ("flight", "ground"), "uplink": ("ground", "flight")}
@@ -275,7 +276,8 @@ class LinkEmulator:
                 for kick in self._kick.values():
                     kick.set()
             change = window.next_change(now)
-            timeout = None if change is None else max(0.001, change - now)
+            # a pass plan changes on the wall clock: wake often enough to follow a clock step
+            timeout = None if change is None else min(WINDOW_POLL_S, max(0.001, change - now))
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._window_kick.wait(), timeout)
 

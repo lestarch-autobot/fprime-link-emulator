@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import datetime as dt
 import random
+import re
 import sys
 import time
 from collections.abc import Callable
@@ -23,6 +24,9 @@ from .config import ConfigError, _integer, _mapping, _number, _reject_unknown, l
 
 PLAN_VERSION = 1
 KINDS = ("morning", "short", "evening")
+MAX_SHORT_PASSES = 24
+# A name is written into file names, commands and generated sources by the tools that read a plan
+NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _PLAN_KEYS = ("pass_plan", "seed", "timezone", "rules", "passes")
 _PASS_KEYS = ("name", "kind", "start", "end")
 
@@ -62,12 +66,24 @@ class Rules:
         return rules
 
     def check(self) -> None:
-        """The latest morning pass must end a gap before the earliest evening pass starts."""
+        """Every pass has a length, and the rules cannot give passes closer than the gap: the
+        morning and evening passes of a day, or the evening pass and the next morning pass."""
+        for name in ("morning_minutes", "short_minutes", "evening_minutes"):
+            if getattr(self, name)[0] <= 0:
+                raise ConfigError(f"rules.{name}: a pass must last longer than 0 minutes")
+        if self.short_count[1] > MAX_SHORT_PASSES:
+            raise ConfigError(f"rules.short_count: at most {MAX_SHORT_PASSES} short passes a day")
         if self.evening_start_h[1] + self.evening_minutes[1] / 60 > 24:
             raise ConfigError("rules: the evening pass may end after midnight")
         morning_end = self.morning_start_h[1] + self.morning_minutes[1] / 60
         if morning_end + self.min_gap_minutes / 60 > self.evening_start_h[0]:
             raise ConfigError("rules: the morning pass may overlap the evening pass or its gap")
+        # a day of 23 hours (daylight saving) brings the next morning one hour closer
+        evening_end = self.evening_start_h[1] + self.evening_minutes[1] / 60
+        if evening_end + self.min_gap_minutes / 60 > 23 + self.morning_start_h[0]:
+            raise ConfigError(
+                "rules: the evening pass may overlap the next morning pass or its gap"
+            )
 
     def as_dict(self) -> dict[str, Any]:
         return {key: list(value) if isinstance(value, tuple) else value
@@ -101,12 +117,15 @@ def day_passes(day: dt.date, seed: int, zone: ZoneInfo, rules: Rules) -> list[Pa
     """Passes of one local day. They depend on the seed and the date only, so a plan that
     is regenerated for a later range holds the same passes for the days in common."""
     rng = random.Random(f"{seed}/passplan/{day.isoformat()}")
-    midnight = dt.datetime.combine(day, dt.time(), zone)
+    midnight = dt.datetime.combine(day, dt.time())
 
-    def at(seconds: float) -> dt.datetime:
-        # whole seconds; arithmetic in UTC so that a daylight-saving change cannot reorder passes
-        moment = midnight.astimezone(dt.timezone.utc) + dt.timedelta(seconds=round(seconds))
-        return moment.astimezone(zone)
+    def span(start: float, end: float) -> tuple[dt.datetime, dt.datetime]:
+        # The start is a local time of day, also on a day with a daylight-saving change; the
+        # end is the start plus the length, so a pass keeps its length. Whole seconds.
+        local = (midnight + dt.timedelta(seconds=round(start))).replace(tzinfo=zone)
+        first = local.astimezone(dt.timezone.utc)
+        last = first + dt.timedelta(seconds=round(end - start))
+        return first.astimezone(zone), last.astimezone(zone)
 
     def draw(start_h: tuple[float, float], minutes: tuple[float, float]) -> tuple[float, float]:
         start = rng.uniform(*start_h) * 3600
@@ -129,12 +148,12 @@ def day_passes(day: dt.date, seed: int, zone: ZoneInfo, rules: Rules) -> list[Pa
         start = span_start + offset + used
         shorts.append((start, start + duration))
         used += duration + gap
-    passes = [Pass(f"{day.isoformat()}-morning", "morning", at(morning[0]), at(morning[1]))]
+    passes = [Pass(f"{day.isoformat()}-morning", "morning", *span(*morning))]
     passes += [
-        Pass(f"{day.isoformat()}-short-{index + 1}", "short", at(start), at(end))
+        Pass(f"{day.isoformat()}-short-{index + 1}", "short", *span(start, end))
         for index, (start, end) in enumerate(shorts)
     ]
-    passes.append(Pass(f"{day.isoformat()}-evening", "evening", at(evening[0]), at(evening[1])))
+    passes.append(Pass(f"{day.isoformat()}-evening", "evening", *span(*evening)))
     return passes
 
 
@@ -150,13 +169,15 @@ def generate(
         for offset in range(days)
         for item in day_passes(first_day + dt.timedelta(days=offset), seed, zone, rules)
     ]
-    return {
+    plan = {
         "pass_plan": PLAN_VERSION,
         "seed": seed,
         "timezone": timezone,
         "rules": rules.as_dict(),
         "passes": [item.as_dict() for item in passes],
     }
+    parse_passes(plan)  # a plan that is written is a plan that loads
+    return plan
 
 
 def is_plan(data: Any) -> bool:
@@ -167,10 +188,15 @@ def parse_passes(data: Any) -> list[Pass]:
     """Passes of a plan document: in order, not overlapping, each time with a UTC offset."""
     data = _mapping("pass plan", data)
     _reject_unknown("pass plan", data, _PLAN_KEYS)
-    if data.get("pass_plan") != PLAN_VERSION:
+    version = data.get("pass_plan")
+    if type(version) is not int or version != PLAN_VERSION:
         raise ConfigError(
             f"pass_plan: expected version {PLAN_VERSION}, got {data.get('pass_plan')!r}"
         )
+    if "timezone" in data:
+        if not isinstance(data["timezone"], str):
+            raise ConfigError("timezone: expected the name of a time zone")
+        _zone(data["timezone"])
     items = data.get("passes")
     if not isinstance(items, list):
         raise ConfigError("passes: expected a list of passes")
@@ -198,7 +224,12 @@ def parse_passes(data: Any) -> list[Pass]:
         kind = item.get("kind", "short")
         if kind not in KINDS:
             raise ConfigError(f"{where}.kind: expected one of {', '.join(KINDS)}")
-        passes.append(Pass(str(item.get("name", f"pass-{index}")), kind, times[0], times[1]))
+        name = item.get("name", f"pass-{index}")
+        if not isinstance(name, str) or not NAME.fullmatch(name):
+            raise ConfigError(f"{where}.name: expected letters, digits, '.', '_' and '-'")
+        if any(name == other.name for other in passes):
+            raise ConfigError(f"{where}.name: {name!r} is the name of an earlier pass")
+        passes.append(Pass(name, kind, times[0], times[1]))
     return passes
 
 

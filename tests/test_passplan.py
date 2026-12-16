@@ -155,3 +155,56 @@ def test_command_writes_a_plan_the_emulator_reads(tmp_path, capsys):
     assert plan_main(["--timezone", "Nowhere/None"]) == 2
     assert plan_main(["--start", "tomorrow"]) == 2
     assert "Nowhere" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("day", ["2026-03-08", "2026-11-01"])
+def test_a_daylight_saving_day_keeps_local_hours_and_lengths(day):
+    rules = Rules()
+    for seed in range(20):
+        passes = parse_passes(generate(dt.date.fromisoformat(day), 2, seed, ZONE))
+        for item in passes:
+            minutes = (item.end - item.start).total_seconds() / 60
+            low, high = getattr(rules, f"{item.kind}_minutes")
+            assert low - 0.02 <= minutes <= high + 0.02
+            if item.kind != "short":
+                hour = item.start.hour + item.start.minute / 60 + item.start.second / 3600
+                low, high = getattr(rules, f"{item.kind}_start_h")
+                assert low - 0.001 <= hour <= high + 0.001
+
+
+@pytest.mark.parametrize(
+    "rules",
+    [
+        {"morning_minutes": [0, 0]},
+        {"short_minutes": [0, 10]},
+        {"short_count": [0, 1000]},
+        # the evening pass of one day would reach the morning pass of the next
+        {"morning_start_h": [0, 0.5], "evening_start_h": [22, 22.5], "evening_minutes": [60, 80]},
+    ],
+)
+def test_rules_that_can_give_a_plan_that_does_not_load_are_refused(rules):
+    with pytest.raises(ConfigError):
+        Rules.from_dict(rules)
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"pass_plan": True},
+        {"pass_plan": 1.0},
+        {"timezone": "Nowhere"},
+        {"timezone": 8},
+    ],
+)
+def test_a_plan_with_a_wrong_version_or_time_zone_is_refused(change):
+    plan = generate(dt.date(2026, 12, 16), 1, 1, ZONE)
+    with pytest.raises(ConfigError):
+        parse_passes({**plan, **change})
+
+
+@pytest.mark.parametrize("name", [None, "a b", "two\nlines", "", "2026-12-16-evening"])
+def test_a_pass_name_is_a_plain_unique_word(name):
+    plan = generate(dt.date(2026, 12, 16), 1, 1, ZONE)
+    plan["passes"][0]["name"] = name
+    with pytest.raises(ConfigError):
+        parse_passes(plan)

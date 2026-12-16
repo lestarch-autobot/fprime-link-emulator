@@ -57,7 +57,7 @@ in which the link passes data.
 | LE-040 | A tool shall generate a pass plan from a seed: for each day a short morning pass, a configured range of short passes and a long evening pass, at times and durations drawn within configured ranges, in order and separated by a minimum gap. | Unit Test |
 | LE-041 | The passes of a day in a pass plan shall depend on the seed, the date and the rules only. | Unit Test |
 | LE-042 | The proxy shall accept a pass plan as its schedule and open the window only inside the plan's passes, by the wall clock. | Unit Test |
-| LE-043 | A pass plan whose passes overlap, are out of order or lack a UTC offset shall be rejected. | Unit Test |
+| LE-043 | A pass plan whose passes overlap, are out of order, lack a UTC offset, repeat a name or name an unknown time zone shall be rejected, and the generator shall refuse rules that can give such a plan. | Unit Test |
 
 ## External References
 
