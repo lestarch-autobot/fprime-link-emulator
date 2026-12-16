@@ -54,6 +54,10 @@ in which the link passes data.
 | LE-037 | An `fprime-gds` start-up plugin shall start the emulator as a process of the launch when a flight-side endpoint is given, and shall not start the emulator otherwise. | Unit Test |
 | LE-038 | The plugin shall default the ground-side endpoint to the TCP server of the communication adapter selected for the launch. | Unit Test |
 | LE-039 | A drop shall lose a run of consecutive units whose length is drawn, seeded, from 1 to a configured maximum; a maximum of 1 shall leave the drop decisions unchanged. | Unit Test |
+| LE-040 | A tool shall generate a pass plan from a seed: for each day a short morning pass, a configured range of short passes and a long evening pass, at times and durations drawn within configured ranges, in order and separated by a minimum gap. | Unit Test |
+| LE-041 | The passes of a day in a pass plan shall depend on the seed, the date and the rules only. | Unit Test |
+| LE-042 | The proxy shall accept a pass plan as its schedule and open the window only inside the plan's passes, by the wall clock. | Unit Test |
+| LE-043 | A pass plan whose passes overlap, are out of order or lack a UTC offset shall be rejected. | Unit Test |
 
 ## External References
 
@@ -86,6 +90,7 @@ emulator itself is TCP only.
 | `framing.py` | Splits a byte stream into units: F Prime frames, unframed runs, or raw chunks |
 | `shaping.py` | Token bucket, seeded fault decisions, and `DirectionShaper` (one per direction) |
 | `schedule.py` | Com-window schedule, seeded variation, manual override |
+| `passplan.py` | Pass plan: generation from a seed, the plan document, and its use as the schedule |
 | `stats.py` | Counters per direction and per packet type |
 | `eventlog.py` | Timestamped JSON-lines event log |
 | `proxy.py` | asyncio sockets: endpoints, reader and sender tasks, back-pressure |
@@ -160,6 +165,17 @@ entry index and the repetition number. `window open|close [seconds]` overrides t
 schedule, for the given time or until `window auto`. Connections are never closed by the
 window.
 
+A pass plan is the other form of schedule: a document of dated passes
+(`fprime-link-emulator-plan`), each with a start and end as ISO 8601 times with a UTC
+offset. The same document is given to the operations team, which schedules flight activity
+from it. The passes of a day are drawn from a generator derived from the seed and the
+date, so a plan regenerated for a later range of days holds the same passes for the days
+in common. Short passes are placed between the morning and evening passes; those that do
+not fit with the minimum gap are dropped. A plan is evaluated against the wall clock at
+each call, which is the one place the core reads it (`EmulatorCore.wall_clock`), because
+a plan of several days must follow the clock flight software uses. A new seed does not
+change a loaded plan.
+
 ### Control channel
 
 Line-oriented text over TCP (loopback by default) or a Unix socket. One command per line,
@@ -198,6 +214,7 @@ Unit tests (`tests/`), written from the requirements and this design:
 | `test_shaping.py` | LE-004–010, 013, 015, 018, 027, 028, 030, 032, 034, 039 | token bucket: long-run rate, burst, oversize unit, rate change, unlimited; transparency; latency and order under jitter; drop and corruption; drop bursts: length bound, seed, skipping untargeted frames; bit-error rate; type targeting; discard versus hold; hold release order; seed reproducibility; unit size limit; counters; logged events |
 | `test_framing.py` | LE-029, 031, 033 | F Prime and TM frames: single, split and coalesced; packet types, several per TM frame; garbage before and between frames; bad CRC; oversize length; wrong spacecraft or virtual channel; packet spanning TM frames; fprime-gds type names; fprime-gds missing; stale partial flush; flush on source close |
 | `test_schedule.py` | LE-016, 017, 019 | interval edges; repetition; seeded variation and reproducibility; override, timed override, return to schedule |
+| `test_passplan.py` | LE-040–043 | every day has a morning and an evening pass and 0 to 3 short passes within the rule ranges and the gap; a day is the same in overlapping plans; short passes that do not fit are dropped; daylight-saving change; invalid rules and plans rejected; open only inside a pass by the wall clock; the core loads a plan and keeps it on a new seed; the command writes YAML and JSON the emulator reads |
 | `test_config_control.py` | LE-019, 021–027 | YAML and JSON load; defaults; each invalid field rejected; loopback default; every command; invalid command, key and value leave state unchanged; event record format; forward suppression |
 | `test_gds_plugin.py` | LE-037, 038 | registered as a `gds_app` plugin; no flight endpoint starts nothing; ground endpoint from the `ip` and `tcp-fast-server` adapters; explicit options passed on; adapter without a TCP server; each invalid option rejected |
 

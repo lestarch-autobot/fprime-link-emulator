@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 from . import __version__
 from .config import DIRECTIONS, EmulatorConfig, load_document
 from .eventlog import EventLog
 from .framing import FprimeDeframer, RawUnitizer, TmDeframer
+from .passplan import PassPlanSchedule, is_plan
 from .schedule import WindowController, WindowSchedule
 from .shaping import DirectionShaper, Unitizer
 from .stats import DirectionStats
@@ -21,6 +23,7 @@ class EmulatorCore:
         self.log = log if log is not None else EventLog()
         self.seed = config.seed
         self.window = WindowController()
+        self.wall_clock = time.time  # read by a pass plan only
         self.settings = {direction: getattr(config, direction) for direction in DIRECTIONS}
         self.stats = {direction: DirectionStats() for direction in DIRECTIONS}
         self.shapers = {
@@ -63,8 +66,14 @@ class EmulatorCore:
         self.load_schedule(load_document(path), now, source=path)
 
     def load_schedule(self, data: Any, now: float, source: str = "command") -> None:
-        """Replace the schedule; its epoch is ``now``. Raises ConfigError, changing nothing."""
-        schedule = WindowSchedule.from_dict(data, seed=self.seed, epoch=now)
+        """Replace the schedule; its epoch is ``now``. Raises ConfigError, changing nothing.
+
+        A pass plan (a document with ``pass_plan``) is a schedule of wall-clock passes."""
+        schedule: WindowSchedule | PassPlanSchedule
+        if is_plan(data):
+            schedule = PassPlanSchedule.from_dict(data, lambda: self.wall_clock())
+        else:
+            schedule = WindowSchedule.from_dict(data, seed=self.seed, epoch=now)
         self.window.set_schedule(schedule)
         self.log.event("schedule", action="load", source=source, **schedule.as_dict())
 
@@ -77,7 +86,7 @@ class EmulatorCore:
         self.seed = seed
         for shaper in self.shapers.values():
             shaper.reseed(seed)
-        if self.window.schedule is not None:
+        if isinstance(self.window.schedule, WindowSchedule):
             old = self.window.schedule
             self.window.set_schedule(
                 WindowSchedule(old.entries, old.repeat_period_s, seed, old.epoch)
