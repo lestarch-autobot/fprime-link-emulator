@@ -426,3 +426,171 @@ def test_control_rejects_oversized_and_binary_lines(tmp_path):
             assert (await link.command("status"))["ok"]  # server still alive
 
     run(body())
+
+
+def _plan_at(start_s, stop_s, loop, next_s=None):
+    import datetime as dt
+
+    now = dt.datetime.now(dt.timezone.utc)
+
+    def at(seconds):
+        return (now + dt.timedelta(seconds=seconds)).isoformat()
+
+    end = stop_s + 60 if next_s is None else next_s - 0.1
+    passes = [{"start": at(-60), "end": at(end), "radio_end": at(stop_s), "loop": loop}]
+    if next_s is not None:
+        passes.append({"start": at(next_s), "end": at(next_s + 60), "loop": "open"})
+    return {"pass_plan": 1, "timezone": "UTC", "passes": passes}
+
+
+async def _read_all(reader, timeout=0.3):
+    data = b""
+    try:
+        while True:
+            chunk = await asyncio.wait_for(reader.read(65536), timeout)
+            if not chunk:
+                return data, True
+            data += chunk
+    except asyncio.TimeoutError:
+        return data, False
+
+
+def test_open_loop_pass_discards_after_the_radio_stops_and_keeps_the_connection(tmp_path):
+    async def scenario():
+        config = make_config(tmp_path, schedule=_plan_at(-60, 0.5, "open"))
+        async with Link(config) as link:
+            link.fsw[1].write(b"during")
+            assert (await _read_all(link.gnd[0]))[0] == b"during"
+            await asyncio.sleep(0.6)
+            link.fsw[1].write(b"after")
+            link.gnd[1].write(b"uplink")
+            await link.fsw[1].drain()
+            assert await _read_all(link.gnd[0]) == (b"", False)
+            assert await _read_all(link.fsw[0]) == (b"", False)  # connected, nothing arrives
+            status = await link.command("status")
+            assert status["window"]["flight_link"] == "up"
+            assert status["connections"]["flight"]["connected"] is True
+
+    asyncio.run(scenario())
+
+
+def test_closed_loop_pass_drops_the_flight_connection_until_the_next_pass(tmp_path):
+    async def scenario():
+        config = make_config(tmp_path, schedule=_plan_at(-60, 0.5, "closed", next_s=1.5))
+        async with Link(config) as link:
+            port = link.emulator.endpoints["flight"].port
+            link.fsw[1].write(b"during")
+            assert (await _read_all(link.gnd[0]))[0] == b"during"
+            # the radio stops: the flight side sees its connection close, the ground side does not
+            assert await _read_all(link.fsw[0], 1.0) == (b"", True)
+            with pytest.raises(OSError):
+                await asyncio.open_connection(HOST, port)
+            link.gnd[1].write(b"stale")
+            await link.gnd[1].drain()
+            status = await link.command("status")
+            assert status["window"]["flight_link"] == "down"
+            assert status["connections"]["flight"]["allowed"] is False
+            assert status["connections"]["ground"]["connected"] is True
+            await asyncio.sleep(1.2)
+            # the next pass: the same port accepts again, and nothing sent in the gap arrives
+            reader, writer = await asyncio.open_connection(HOST, port)
+            link.fsw = (reader, writer)
+            await link.wait_connected()
+            link.gnd[1].write(b"fresh")
+            assert await _read_all(reader) == (b"fresh", False)
+            states = [e["state"] for e in link.events() if e["event"] == "flight_link"]
+            assert states == ["down", "up"]
+
+    asyncio.run(scenario())
+
+
+def test_a_window_override_does_not_take_the_flight_link_down(tmp_path):
+    async def scenario():
+        config = make_config(tmp_path, schedule=_plan_at(-60, 0.3, "closed"))
+        async with Link(config) as link:
+            assert await _read_all(link.fsw[0], 1.0) == (b"", True)
+            await link.command("window open")
+            port = link.emulator.endpoints["flight"].port
+            for _ in range(100):
+                if link.emulator.endpoints["flight"].status()["allowed"]:
+                    break
+                await asyncio.sleep(0.01)
+            link.fsw = await asyncio.open_connection(HOST, port)
+            await link.wait_connected()
+            link.fsw[1].write(b"again")
+            assert (await _read_all(link.gnd[0]))[0] == b"again"
+
+    asyncio.run(scenario())
+
+
+def test_closed_loop_drop_is_not_propagated_to_the_ground(tmp_path):
+    async def scenario():
+        plan = _plan_at(-60, 0.3, "closed")
+        async with Link(make_config(tmp_path, schedule=plan, propagate_close=True)) as link:
+            assert await _read_all(link.fsw[0], 1.0) == (b"", True)
+            assert await _read_all(link.gnd[0]) == (b"", False)
+            status = await link.command("status")
+            assert status["connections"]["ground"]["connected"] is True
+
+    asyncio.run(scenario())
+
+
+def test_closed_loop_pass_with_a_connecting_flight_endpoint_stays_away_until_the_next_pass(
+    tmp_path,
+):
+    async def scenario():
+        accepted = []
+
+        async def accept(reader, writer):
+            accepted.append((reader, writer))
+
+        server = await asyncio.start_server(accept, HOST, 0)
+        port = server.sockets[0].getsockname()[1]
+        config = make_config(
+            tmp_path,
+            flight=EndpointConfig("connect", HOST, port),
+            schedule=_plan_at(-60, 0.3, "closed", next_s=1.2),
+        )
+        try:
+            async with Link(config) as link:
+                assert len(accepted) == 1
+                assert await _read_all(accepted[0][0], 1.0) == (b"", True)
+                await asyncio.sleep(0.4)  # several reconnect intervals into the gap
+                flight = link.emulator.endpoints["flight"].status()
+                assert (flight["allowed"], flight["connected"]) == (False, False)
+                assert len(accepted) == 1
+                await asyncio.sleep(0.8)
+                await link.wait_connected()
+                assert len(accepted) == 2
+        finally:
+            server.close()
+
+    asyncio.run(scenario())
+
+
+def test_a_flight_port_taken_in_the_gap_is_listened_on_again_once_free(tmp_path, monkeypatch):
+    monkeypatch.setattr("fprime_link_emulator.proxy.LISTEN_RETRY_S", 0.05)
+
+    async def scenario():
+        config = make_config(tmp_path, schedule=_plan_at(-60, 0.3, "closed", next_s=1.0))
+        async with Link(config) as link:
+            port = link.emulator.endpoints["flight"].port
+            assert await _read_all(link.fsw[0], 1.0) == (b"", True)
+            squatter = await asyncio.start_server(lambda r, w: w.close(), HOST, port)
+            await asyncio.sleep(1.0)  # the next pass has started and the port is taken
+            status = await link.command("status")
+            assert status["connections"]["flight"]["allowed"] is False
+            squatter.close()
+            await squatter.wait_closed()
+            for _ in range(100):
+                if link.emulator.endpoints["flight"].status()["allowed"]:
+                    break
+                await asyncio.sleep(0.02)
+            link.fsw = await asyncio.open_connection(HOST, port)
+            await link.wait_connected()
+            events = [e for e in link.events() if e["event"] == "flight_link"]
+            assert [e["state"] for e in events][0] == "down"
+            assert any("error" in e for e in events)
+            assert events[-1] == {**events[-1], "state": "up"}
+
+    asyncio.run(scenario())

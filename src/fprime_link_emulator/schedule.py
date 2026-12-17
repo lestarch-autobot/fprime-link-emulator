@@ -165,6 +165,13 @@ class WindowController:
             return self.schedule.is_open(now)
         return True
 
+    def is_down(self, now: float) -> bool:
+        """True when the closed window is a lost link the flight side can detect: a pass plan,
+        after a closed-loop pass. An operator override only discards."""
+        self._expire(now)
+        is_down = getattr(self.schedule, "is_down", None)  # a pass plan only
+        return self._override is None and is_down is not None and is_down(now)
+
     def next_change(self, now: float) -> float | None:
         """Time at which the state may next change without a command."""
         self._expire(now)
@@ -187,6 +194,7 @@ class WindowController:
         change = self.next_change(now)
         return {
             "open": state,
+            "flight_link": "down" if self.is_down(now) else "up",
             "source": self.source(now),
             "next_change_in_s": None if change is None else round(max(0.0, change - now), 3),
             "schedule": None if self.schedule is None else self.schedule.as_dict(),

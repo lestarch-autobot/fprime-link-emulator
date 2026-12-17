@@ -18,6 +18,7 @@ LOGGER = logging.getLogger("fprime_link_emulator")
 READ_SIZE = 65536
 LOG_FLUSH_INTERVAL_S = 0.5
 WINDOW_POLL_S = 30.0
+LISTEN_RETRY_S = 1.0
 
 # direction -> (source endpoint, destination endpoint)
 ROUTES = {"downlink": ("flight", "ground"), "uplink": ("ground", "flight")}
@@ -40,6 +41,8 @@ class Endpoint:
         self.writer: asyncio.StreamWriter | None = None
         self.connected = asyncio.Event()
         self._lost = asyncio.Event()
+        self._allowed = asyncio.Event()
+        self._allowed.set()
         self._reconnect_interval = reconnect_interval_s
         self._log = log
         self._server: asyncio.AbstractServer | None = None
@@ -47,13 +50,35 @@ class Endpoint:
 
     async def start(self) -> None:
         if self.config.mode == "listen":
-            self._server = await asyncio.start_server(
-                self._accepted, self.config.host, self.config.port
-            )
-            self.port = self._server.sockets[0].getsockname()[1]
+            await self._listen(self.config.port)
         else:
             self.port = self.config.port
             self._task = asyncio.create_task(self._connect_loop())
+
+    async def _listen(self, port: int) -> None:
+        self._server = await asyncio.start_server(self._accepted, self.config.host, port)
+        self.port = self._server.sockets[0].getsockname()[1]
+
+    async def set_allowed(self, allowed: bool, reason: str = "link down") -> None:
+        """Allow or refuse the connection of this endpoint. Refused, the current connection is
+        dropped and no other is accepted or made: the peer sees the link go and stay down."""
+        if allowed == self._allowed.is_set():
+            return
+        if allowed:
+            if self.config.mode == "listen":
+                assert self.port is not None
+                await self._listen(self.port)
+            self._allowed.set()
+        else:
+            self._allowed.clear()
+            if self._server is not None:
+                self._server.close()
+                self._server = None
+            self.drop(reason)
+
+    @property
+    def allowed(self) -> bool:
+        return self._allowed.is_set()
 
     async def stop(self) -> None:
         if self._task is not None:
@@ -67,14 +92,21 @@ class Endpoint:
             await self._server.wait_closed()
 
     async def _accepted(self, reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        if not self._allowed.is_set():
+            writer.close()  # accepted as the listener closed
+            return
         self._attach(reader, writer)
 
     async def _connect_loop(self) -> None:
         while True:
+            await self._allowed.wait()
             try:
                 reader, writer = await asyncio.open_connection(self.config.host, self.config.port)
             except OSError:
                 await asyncio.sleep(self._reconnect_interval)
+                continue
+            if not self._allowed.is_set():
+                writer.close()  # connected as the link went down
                 continue
             self._lost.clear()
             self._attach(reader, writer)
@@ -113,6 +145,7 @@ class Endpoint:
         return {
             "mode": self.config.mode,
             "address": f"{self.config.host}:{self.port}",
+            "allowed": self._allowed.is_set(),
             "connected": self.writer is not None,
             "peer": _peer(self.writer) if self.writer is not None else None,
         }
@@ -139,6 +172,7 @@ class LinkEmulator:
         self._space = {direction: asyncio.Event() for direction in DIRECTIONS}
         self._paused = dict.fromkeys(DIRECTIONS, False)
         self._window_kick = asyncio.Event()
+        self._flight_down = False
         self._stop = asyncio.Event()
         self._tasks: list[asyncio.Task[None]] = []
 
@@ -228,7 +262,8 @@ class LinkEmulator:
             shaper.source_closed(self._now())
             self._kick[direction].set()
             source.lost(writer)
-            if self.config.propagate_close:
+            # a connection the emulator dropped itself is the link going down, not the peer closing
+            if self.config.propagate_close and source.allowed:
                 destination.drop(reason="peer closed")
 
     async def _sender(self, direction: str) -> None:
@@ -237,9 +272,12 @@ class LinkEmulator:
         kick = self._kick[direction]
         space = self._space[direction]
         while True:
-            await destination.connected.wait()
             writer = destination.writer
-            assert writer is not None
+            if writer is None:
+                if not (self._flight_down and destination is self.endpoints["flight"]):
+                    await destination.connected.wait()
+                    continue
+                # the flight link is down: keep discarding, so that nothing waits for the next pass
             kick.clear()
             now = self._now()
             # While reading is paused a partial frame is expected to wait; only release it
@@ -249,7 +287,10 @@ class LinkEmulator:
             chunks, wake = shaper.poll(now, self.core.window.is_open(now))
             if not shaper.full:
                 space.set()
+            if chunks and writer is None:
+                continue
             if chunks:
+                assert writer is not None
                 try:
                     writer.write(b"".join(chunks))
                     await writer.drain()
@@ -275,9 +316,27 @@ class LinkEmulator:
                 LOGGER.info("com window %s (%s)", name, window.source(now))
                 for kick in self._kick.values():
                     kick.set()
+            down = window.is_down(now)
+            retry = False
+            if down != self._flight_down:
+                try:
+                    await self.endpoints["flight"].set_allowed(not down)
+                except OSError as error:
+                    # the flight port could not be listened on again: stay down and try again
+                    retry = True
+                    self.log.event("flight_link", state="down", error=str(error))
+                    LOGGER.error("flight link cannot come up: %s", error)
+                else:
+                    self._flight_down = down
+                    self.log.event("flight_link", state="down" if down else "up")
+                    LOGGER.info("flight link %s", "down" if down else "up")
+                    for kick in self._kick.values():
+                        kick.set()
             change = window.next_change(now)
             # a pass plan changes on the wall clock: wake often enough to follow a clock step
             timeout = None if change is None else min(WINDOW_POLL_S, max(0.001, change - now))
+            if retry:
+                timeout = LISTEN_RETRY_S if timeout is None else min(timeout, LISTEN_RETRY_S)
             with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._window_kick.wait(), timeout)
 

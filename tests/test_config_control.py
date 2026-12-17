@@ -217,7 +217,8 @@ def test_bad_commands_fail_without_changing_state(line):
 def test_window_open_close_auto_and_timed():
     h = Harness()
     assert h("window close")["window"] == {
-        "open": False, "source": "override", "next_change_in_s": None, "schedule": None,
+        "open": False, "flight_link": "up", "source": "override", "next_change_in_s": None,
+        "schedule": None,
     }  # fmt: skip
     assert h("window open 5")["window"]["next_change_in_s"] == 5
     h("window close 5")
