@@ -66,8 +66,8 @@ def test_a_last_record_cut_short_is_dropped_and_the_next_starts_a_line(tmp_path)
         stream.write('{"pass": "b", "verd')
     assert records.read_records(tmp_path) == [{"pass": "a"}]
     records.append_record(tmp_path, {"pass": "c"})
-    with pytest.raises(ValueError):  # the damage is now inside the record, and is not passed over
-        records.read_records(tmp_path)
+    # The cut line costs its own record only: the run and its reports go on
+    assert records.read_records(tmp_path) == [{"pass": "a"}, {"pass": "c"}]
 
 
 # Known issues
@@ -97,6 +97,13 @@ def test_a_known_failure_covers_by_substring(tmp_path):
     entry = known.Known("failure", "no data product", ISSUE, "x")
     assert known.find([entry], "failure", "test_files: no data product came down") is entry
     assert known.find([entry], "failure", "missed") is None
+
+
+def test_a_known_failure_too_short_to_mean_one_thing_is_refused(tmp_path):
+    path = tmp_path / "known.yml"
+    path.write_text(yaml.safe_dump([{"failure": "e", "issue": ISSUE, "why": "x"}]))
+    with pytest.raises(known.KnownError, match="characters"):
+        known.load(path)
 
 
 # Trends
@@ -173,6 +180,51 @@ def test_window_reports_move_on_and_judge_each_record_once(tmp_path):
     assert report.write(tmp_path)["verdict"] == "fail"  # the whole run still shows it
     assert (tmp_path / "window-summary.md").exists() and (tmp_path / "summary.md").exists()
     assert report.main([str(tmp_path), "--window"]) == 0
+
+
+def test_a_record_written_late_with_an_early_time_is_still_judged(tmp_path):
+    """The window is by place in the record: a failure stamped before the report before, and
+    written after it, fails the next window"""
+    conductor_json(tmp_path)
+    assert report.write(tmp_path, window=True)["verdict"] == "pass"
+    judged = json.loads((tmp_path / "judged.json").read_text())
+    assert judged["records"] == 0
+    records.append_record(tmp_path, record("a", "fail", minutes=-600))
+    assert report.write(tmp_path, window=True)["verdict"] == "fail"
+    assert report.write(tmp_path, window=True)["verdict"] == "pass"
+
+
+def test_a_window_file_cut_short_or_ahead_of_the_clock_loses_no_failure(tmp_path):
+    conductor_json(tmp_path)
+    records.append_record(tmp_path, record("a", "fail"))
+    (tmp_path / "judged.json").write_text('{"until": "2026-')
+    assert report.write(tmp_path, window=True)["verdict"] == "fail"  # judged once, not refused
+    assert report.write(tmp_path, window=True)["verdict"] == "pass"
+    ahead = dt.datetime.now(UTC) + dt.timedelta(days=3)
+    records.store_json(tmp_path / "judged.json", {"until": ahead.isoformat()})
+    summary = report.write(tmp_path, window=True)
+    assert dt.datetime.fromisoformat(summary["window"]["since"]) < ahead
+
+
+def test_only_a_failure_a_test_stated_can_be_known(tmp_path):
+    """A restart, a missed pass and a test that gave no failure are covered by no entry"""
+    conductor_json(tmp_path)
+    wide = [known.Known("failure", "e", ISSUE, "x")]
+    records.append_record(tmp_path, record("a", "missed"))
+    records.append_record(tmp_path, record("b", "fail", minutes=10))
+    risen = {"boot_count_before": 4, "boot_count": 5}
+    records.append_record(tmp_path, record("c", minutes=20, observed=risen))
+    summary = report.build(tmp_path, now=NOW + dt.timedelta(hours=1), known=wide)
+    assert len(summary["failures"]) == 3 and not summary["known_failures"]
+
+
+def test_a_restart_between_two_passes_is_seen_whatever_the_later_one_started_from(tmp_path):
+    conductor_json(tmp_path)
+    records.append_record(tmp_path, record("a", observed={"boot_count_before": 4, "boot_count": 4}))
+    later = {"boot_count_before": 9, "boot_count": 9}
+    records.append_record(tmp_path, record("b", minutes=10, observed=later))
+    summary = report.build(tmp_path, now=NOW + dt.timedelta(hours=1))
+    assert summary["verdict"] == "fail" and "start count 4 to 9" in summary["failures"][0]
 
 
 def test_a_failure_covered_by_a_known_issue_is_stated_and_does_not_fail(tmp_path):
@@ -410,6 +462,19 @@ def test_the_plan_file_holds_the_blocks_so_far_and_the_next_planning_pass(tmp_pa
     assert after[: len(names)] == names and after[-1] == "sp-0002-plan"
 
 
+def test_rules_that_change_leave_the_passes_that_started_as_they_were(tmp_path):
+    rules = stressplan.Rules.from_dict(RULES)
+    plan = tmp_path / "plan.json"
+    now = rules.epoch + dt.timedelta(hours=9)
+    stressplan.roll(plan, rules, now)
+    before = json.loads(plan.read_text())["passes"]
+    started = [item for item in before if dt.datetime.fromisoformat(item["start"]) <= now]
+    stressplan.roll(plan, stressplan.Rules.from_dict({**RULES, "seed": 8}), now)
+    after = json.loads(plan.read_text())["passes"]
+    assert after[: len(started)] == started and after != before
+    passplan.load_plan(plan)  # still a plan: no overlap
+
+
 @pytest.mark.parametrize(
     "wrong",
     [
@@ -471,6 +536,17 @@ def test_each_pass_is_tested_once_and_a_pass_that_ended_is_missed(tmp_path):
     born = json.loads((run.run_dir / "conductor.json").read_text())
     assert born["plan"] == str(run.plan) and "stopped" not in born
     assert json.loads((run.run_dir / "summary.json").read_text())["failed"] == 1
+
+
+def test_a_test_that_cannot_be_started_fails_its_pass_and_the_run_goes_on(tmp_path):
+    run = a_run(tmp_path)
+    command = run.test_command
+    run.test_command = lambda item: ["/no/such/test"] if item["name"] == "a" else command(item)
+    write_plan(run.plan, [planned("a", soon(0.2), 1), planned("b", soon(1.5), 1)])
+    assert conductor.conduct(run) == 0
+    written = records.read_records(run.run_dir)
+    assert [(item["pass"], item["verdict"]) for item in written] == [("a", "fail"), ("b", "pass")]
+    assert "could not be run" in written[0]["failures"][0]["message"]
 
 
 def test_a_pass_from_before_the_conductor_first_started_is_not_missed(tmp_path):
@@ -664,8 +740,12 @@ def test_a_run_is_read_from_a_settings_file(tmp_path):
         "disturbances": {"kill": {"command": ["kill.sh"], "at_fraction": 0.5, "restarts": True}},
     }
     path = tmp_path / "soak.yml"
-    path.write_text(yaml.safe_dump(data))
+    # As a person writes it: YAML reads the bare keys on and off of power as true and false
+    text = yaml.safe_dump(data).replace("  'on':", "  on:").replace("  'off':", "  off:")
+    assert "  on:" in text
+    path.write_text(text)
     run = settings.load(path)
+    assert run.power_on == ("power", "on") and run.power_off == ("power", "off")
     morning = {"name": "m", "kind": "morning"}
     assert run.test_command(morning) == ["plan", "m", f"{tmp_path}/run/results/m.xml"]
     assert run.lead_s(morning) == 240 and run.lead_s({"name": "s", "kind": "short"}) == 30

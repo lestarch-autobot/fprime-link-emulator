@@ -102,33 +102,55 @@ def _after(record: dict, pending: int) -> tuple[str | None, int]:
 def restarted(records: list[dict]) -> list[str | None]:
     """For each record, what says the flight software started again without a cause: a rise of
     the start count beyond the disturbances that restart it and ran since the reading before."""
-    found, pending = [], 0
+    found, pending, last = [], 0, None
     for record in records:
+        observed = record.get("observed") or {}
+        if last is not None and observed.get("boot_count_before") is not None:
+            # The count the record before ended on is where this one starts, whatever it says it
+            # started from: a rise between the two is not lost
+            record = {**record, "observed": {**observed, "boot_count_before": last}}
         said, pending = _after(record, pending)
         found.append(said)
+        if observed.get("boot_count") is not None:
+            last = observed["boot_count"]
     return found
 
 
 def failures_of(record: dict, restart: str | None = None) -> list[str]:
     """Every reason the record gives to fail its pass; `restart` is what `restarted` said of it."""
+    return [text for text, _ in _reasons(record, restart)]
+
+
+def _reasons(record: dict, restart: str | None) -> list[tuple[str, bool]]:
+    """The reasons, each with whether a known issue may cover it: only a failure a test stated.
+    A restart, a missed pass, a test that gave no failure and a disturbance that did not run are
+    never known."""
     found = []
     if restart:
-        found.append(restart)
+        found.append((restart, False))
     if record["verdict"] == "fail":
-        # Without the failures of the test, the verdict alone: nothing known can cover it
-        cases = record.get("failures") or [
-            {"test": "test", "message": f"failed with exit code {record.get('exit_code')}"}
-        ]
-        found += [f"{case['test']}: {case['message']}" for case in cases]
+        cases = record.get("failures") or []
+        found += [(f"{case['test']}: {case['message']}", True) for case in cases]
+        if not cases:
+            found.append((f"test: failed with exit code {record.get('exit_code')}", False))
     elif record["verdict"] not in ("pass", *NOT_JUDGED):
-        found.append(record["verdict"])
+        found.append((record["verdict"], False))
     disturbance = record.get("disturbance") or {}
     if disturbance.get("exit_code") not in (None, 0) or disturbance.get("after_exit_code") not in (
         None,
         0,
     ):
-        found.append(f"the command of disturbance {disturbance.get('name')} failed")
+        found.append((f"the command of disturbance {disturbance.get('name')} failed", False))
     return found
+
+
+def _inside(number: int, record: dict, since, judged_records: int | None) -> bool:
+    """Whether the record is of the window: by its place in the file when the window before says
+    how many it judged, else by its time. The place loses no record written late with an early
+    time, and judges none twice."""
+    if judged_records is not None:
+        return number >= judged_records
+    return since is None or dt.datetime.fromisoformat(record["finished"]) > since
 
 
 def build(  # pylint: disable=too-many-locals,too-many-branches
@@ -139,6 +161,7 @@ def build(  # pylint: disable=too-many-locals,too-many-branches
     since: dt.datetime | None = None,
     known: list[known_issues.Known] | None = None,
     rules: list[trend.Rule] | None = None,
+    judged_records: int | None = None,
 ) -> dict:
     """Summary of the run, judged over the records finished after `since` (all of them without it).
 
@@ -156,8 +179,8 @@ def build(  # pylint: disable=too-many-locals,too-many-branches
     usage = {item.key: {"issue": item.issue, "seen": 0, "seen_in_window": 0} for item in known}
     failures, covered, events, disturbed = [], [], {}, {}
     files = invalid = restarts = in_window = 0
-    for record, restart in zip(records, restarted(records), strict=True):
-        inside = since is None or dt.datetime.fromisoformat(record["finished"]) > since
+    for number, (record, restart) in enumerate(zip(records, restarted(records), strict=True)):
+        inside = _inside(number, record, since, judged_records)
         in_window += inside
         observed = record.get("observed") or {}
         files += observed.get("files", 0)
@@ -174,8 +197,8 @@ def build(  # pylint: disable=too-many-locals,too-many-branches
             tally = disturbed.setdefault(name, {"passes": 0, "failed": 0})
             tally["passes"] += 1
             tally["failed"] += record["verdict"] not in ("pass", *NOT_JUDGED)
-        for text in failures_of(record, restart):
-            item = known_issues.find(known, "failure", text)
+        for text, may in _reasons(record, restart):
+            item = known_issues.find(known, "failure", text) if may else None
             if item is not None:
                 usage[item.key]["seen"] += 1
                 usage[item.key]["seen_in_window"] += inside
@@ -200,9 +223,9 @@ def build(  # pylint: disable=too-many-locals,too-many-branches
         failures += unrecorded(born, Path(plan), records, now, since)
     judged = [
         record
-        for record in records
+        for number, record in enumerate(records)
         if record["verdict"] in ("pass", "fail")
-        and (since is None or dt.datetime.fromisoformat(record["finished"]) > since)
+        and _inside(number, record, since, judged_records)
         # the sample of a pass just recorded may still be on its way
         and (now - dt.datetime.fromisoformat(record["finished"])).total_seconds() > SAMPLE_WITHIN_S
     ]
@@ -233,6 +256,7 @@ def build(  # pylint: disable=too-many-locals,too-many-branches
             "since": None if since is None else since.isoformat(),
             "until": now.isoformat(),
             "passes": in_window,
+            "records": len(records),
         },
         "days": len(days),
         "passes": len(records),
@@ -370,23 +394,28 @@ def write(
     known = known or born.get("known_issues")
     rules = rules or born.get("trend_rules")
     now = dt.datetime.now(dt.timezone.utc)
-    since = None
+    since = judged_records = None
     if window:
         judged = record_files.load_json(run_dir / JUDGED, None)
-        since = None if judged is None else dt.datetime.fromisoformat(judged["until"])
+        try:
+            # A window that ends after now (a clock set back) is taken to end now
+            since = min(now, dt.datetime.fromisoformat(judged["until"]))
+            judged_records = judged.get("records")
+        except (TypeError, KeyError, ValueError, AttributeError):
+            since = judged_records = None  # no window on record: the run so far is judged once
     summary = build(
         run_dir,
         now=now,
         stale_after_s=stale_after_s,
         plan=plan,
         since=since,
+        judged_records=judged_records if isinstance(judged_records, int) else None,
         known=known_issues.load(None if known is None else Path(known)),
         rules=trend.load_rules(None if rules is None else Path(rules)),
     )
     if window:
         # Its own files: the report the conductor writes after each pass is of the whole run
         record_files.store_json(run_dir / "window-summary.json", summary)
-        record_files.store_json(run_dir / JUDGED, {"until": now.isoformat()})
     name = "window-summary.md" if window else "summary.md"
     if not window:
         record_files.store_json(run_dir / "summary.json", summary)
@@ -395,6 +424,11 @@ def write(
         markdown(summary, record_files.read_records(run_dir), title=title), encoding="utf-8"
     )
     temporary.replace(run_dir / name)
+    if window:
+        # Last, when the report is whole: a report ended before this judges its window again
+        record_files.store_json(
+            run_dir / JUDGED, {"until": now.isoformat(), "records": summary["window"]["records"]}
+        )
     return summary
 
 

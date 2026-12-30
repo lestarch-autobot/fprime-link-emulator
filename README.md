@@ -394,7 +394,9 @@ fprime-link-emulator-report run --window --stale-hours 16
     why: The same cut can leave a short pass with nothing.
   ```
 
-  An entry without the address of its issue is refused. A failed pass is let through only
+  An entry without the address of its issue is refused, and so is a `failure` text under
+  12 characters. Only a failure a test stated can be known: a restart, a missed pass, a
+  test that gave no failure and a disturbance whose command failed always fail. A failed pass is let through only
   when every failure of its test is covered. The report counts how often each entry was
   seen, so an entry that never fires is visible; take it out in the change that fixes the
   issue. Nothing reads the state of an issue. Event entries are for the test of a pass to

@@ -346,7 +346,23 @@ def roll(plan: Path, rules: Rules, now: dt.datetime) -> bool:
         if not item["name"].startswith(PREFIX)
         and dt.datetime.fromisoformat(item["end"]) < rules.epoch
     ]
-    passes = kept + visible(now, rules)
+    # A pass that has started is on record as it was planned: rules that change later change
+    # what is still to come, after the last pass that started
+    started = [
+        item
+        for item in document.get("passes", [])
+        if item["name"].startswith(PREFIX) and dt.datetime.fromisoformat(item["start"]) <= now
+    ]
+    held = max((dt.datetime.fromisoformat(item["end"]) for item in started), default=None)
+    names = {item["name"] for item in started}
+    to_come = [
+        item
+        for item in visible(now, rules)
+        if item["name"] not in names
+        and dt.datetime.fromisoformat(item["start"]) > max(now, held or now)
+    ]
+    # A plan that holds none of them yet is new: it takes the blocks so far as the rules give them
+    passes = kept + (started + to_come if started else visible(now, rules))
     if passes == document.get("passes") and plan.exists():
         return False
     document["passes"] = passes

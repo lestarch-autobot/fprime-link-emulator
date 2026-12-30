@@ -439,7 +439,7 @@ def conduct(run: Run, once: bool = False) -> int:
     ):
         raise ConductError("power_on, power_off and awake are given together")
     stop: list = []
-    for number in (signal.SIGINT, signal.SIGTERM):
+    for number in (signal.SIGINT, signal.SIGTERM, signal.SIGHUP):
         signal.signal(number, lambda *_: stop.append(True))
     run.run_dir.mkdir(parents=True, exist_ok=True)
     # No pass from before the conductor first started is its to run or to miss
@@ -531,7 +531,14 @@ def conduct(run: Run, once: bool = False) -> int:
                 # nothing is judged
                 record = record_of(item, "waiting")
             else:
-                record = run_test(run, item, stop)
+                try:
+                    record = run_test(run, item, stop)
+                except (OSError, ValueError) as error:
+                    # The test could not be run: the pass fails and says why; the run goes on
+                    said = f"the test could not be run: {error}"
+                    print(f"{stamp()} {item['name']}: {said}", flush=True)
+                    record = record_of(item, "fail", ran=utc_now().isoformat())
+                    record["failures"] = [{"test": "conductor", "message": said}]
             records.append_record(run.run_dir, record)
             print(f"{stamp()} {item['name']}: {record['verdict']}", flush=True)
             if run.sample is not None and record["verdict"] in ("pass", "fail"):

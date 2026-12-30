@@ -21,6 +21,8 @@ from pathlib import Path
 import yaml
 
 KINDS = ("event", "failure")
+# A failure is matched as a substring: a short one would cover what it does not mean
+MIN_FAILURE_TEXT = 12
 
 
 class KnownError(Exception):
@@ -62,6 +64,11 @@ def load(path: Path | None) -> list[Known]:
         match, issue, why = (str(entry[name]).strip() for name in (kinds[0], "issue", "why"))
         if not match or not why:
             raise KnownError(f"{path}: an entry with an empty {kinds[0]} or why: {entry!r}")
+        if kinds[0] == "failure" and len(match) < MIN_FAILURE_TEXT:
+            raise KnownError(
+                f"{path}: failure {match!r} is under {MIN_FAILURE_TEXT} characters: it would "
+                "cover failures it does not mean"
+            )
         if not issue.startswith("https://"):
             raise KnownError(f"{path}: {match}: issue must be the address of the issue")
         item = Known(kinds[0], match, issue, why)

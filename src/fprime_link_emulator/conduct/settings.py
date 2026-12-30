@@ -153,7 +153,12 @@ def load(path: Path) -> conductor.Run:  # pylint: disable=too-many-locals
     if data.get("sample") is not None:
         run.sample = tuple(filled(_command("sample", data["sample"])))
     if data.get("power") is not None:
-        power = _mapping("power", data["power"], {"on", "off", "lead_s", "tail_s"}, {"on", "off"})
+        given = data["power"]
+        if isinstance(given, dict):  # YAML reads the bare keys on and off as true and false
+            given = {
+                {True: "on", False: "off"}.get(key, key): value for key, value in given.items()
+            }
+        power = _mapping("power", given, {"on", "off", "lead_s", "tail_s"}, {"on", "off"})
         lead = dt.timedelta(seconds=float(power.get("lead_s", 90)))
         tail = dt.timedelta(seconds=float(power.get("tail_s", 30)))
         run.power_on = tuple(filled(_command("power.on", power["on"])))

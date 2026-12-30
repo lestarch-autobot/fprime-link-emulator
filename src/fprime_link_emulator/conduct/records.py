@@ -9,9 +9,11 @@ from pathlib import Path
 
 
 def load_json(path: Path, default):
+    """The file, or `default` when there is none or it cannot be read as JSON: a file cut short is
+    as good as none, and does not end the run or its reports."""
     try:
         return json.loads(Path(path).read_text(encoding="utf-8"))
-    except FileNotFoundError:
+    except (FileNotFoundError, ValueError):
         return default
 
 
@@ -30,14 +32,15 @@ def read_records(run_dir: Path) -> list[dict]:
         return []
     lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     records = []
-    for number, line in enumerate(lines):
+    for line in lines:
         try:
-            records.append(json.loads(line))
+            record = json.loads(line)
         except ValueError:
-            # A last line cut short by a kill during the append is dropped; anywhere else the record
-            # is damaged
-            if number != len(lines) - 1:
-                raise
+            # A line cut short by a kill during the append is dropped, wherever it is: its pass is
+            # then one that ended without a record, which fails the window it ended in and no other
+            continue
+        if isinstance(record, dict):
+            records.append(record)
     return records
 
 
