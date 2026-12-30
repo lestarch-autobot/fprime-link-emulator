@@ -72,25 +72,30 @@ def append(run_dir: Path, values: dict[str, float], now: dt.datetime | None = No
     now = now or dt.datetime.now(dt.timezone.utc)
     path = Path(run_dir) / SAMPLES
     path.parent.mkdir(parents=True, exist_ok=True)
+    # After a line cut short by a kill, a new line: the cut one alone is lost
+    cut = path.exists() and path.stat().st_size > 0 and not path.read_bytes().endswith(b"\n")
     with path.open("a", encoding="utf-8") as stream:
-        stream.write(json.dumps({"time": now.isoformat(), "values": values}, sort_keys=True) + "\n")
+        stream.write(
+            ("\n" if cut else "")
+            + json.dumps({"time": now.isoformat(), "values": values}, sort_keys=True)
+            + "\n"
+        )
 
 
 def read(run_dir: Path) -> list[tuple[dt.datetime, dict[str, float]]]:
-    """The samples in order. A last line cut short by a kill is dropped, as in the record of
-    passes."""
+    """The samples in order. A line cut short by a kill is dropped wherever it is: one sample less
+    does not end the reports of a run."""
     path = Path(run_dir) / SAMPLES
     if not path.exists():
         return []
     lines = [line for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     samples = []
-    for number, line in enumerate(lines):
+    for line in lines:
         try:
             entry = json.loads(line)
             samples.append((dt.datetime.fromisoformat(entry["time"]), entry["values"]))
         except (ValueError, KeyError, TypeError):
-            if number != len(lines) - 1:
-                raise
+            continue
     return samples
 
 

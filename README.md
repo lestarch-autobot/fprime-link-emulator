@@ -379,8 +379,10 @@ fprime-link-emulator-report run --window --stale-hours 16
 - **Each report judges its own window.** With `--window`, only passes recorded since the
   last `--window` report are judged. An earlier failure is history; it fails again only if
   it happens again. Without `--window` the whole run is judged.
-- **What holds now is judged every time:** a conductor silent for `--stale-hours`, a pass
-  of the plan that ended without a record, and a series that keeps rising.
+- **What holds now is judged every time:** a conductor silent for `--stale-hours` (with
+  `--window`, also one stopped on purpose for that long), a pass of the plan that ended
+  without a record, a judged pass with no sample after it when `sample` is set, and a
+  series that keeps rising.
 - **Known issues do not fail.** `known_issues` lists outcomes that are reported as an issue:
 
   ```yaml

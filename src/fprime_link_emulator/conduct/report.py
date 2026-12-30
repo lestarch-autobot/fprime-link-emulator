@@ -21,6 +21,7 @@ from . import trend
 # Seconds after the end of a pass before its missing record fails the run: its test ends shortly
 # after it
 UNRECORDED_AFTER_S = 900
+SAMPLE_WITHIN_S = 300  # a sample is on record this long after its pass, or the sampler fails
 # The end of the last judged window, kept in the run directory
 JUDGED = "judged.json"
 NOT_JUDGED = ("stopped", "waiting")
@@ -189,8 +190,27 @@ def build(  # pylint: disable=too-many-locals,too-many-branches
             failures.append("no conductor and no pass on record")
         elif age > stale_after_s:
             failures.append(f"nothing on record for {age / 3600:.1f} h: conductor silent")
+    if stale_after_s is not None and stopped and since is not None:
+        # A report of windows is the watch on a run meant to go on: stopped on purpose is not
+        # failed at once, and is not passed for ever
+        age = (now - dt.datetime.fromisoformat(stopped)).total_seconds()
+        if age > stale_after_s:
+            failures.append(f"conductor stopped {age / 3600:.1f} h ago: nothing is running")
     if plan is not None and born.get("first_start"):
         failures += unrecorded(born, Path(plan), records, now, since)
+    judged = [
+        record
+        for record in records
+        if record["verdict"] in ("pass", "fail")
+        and (since is None or dt.datetime.fromisoformat(record["finished"]) > since)
+        # the sample of a pass just recorded may still be on its way
+        and (now - dt.datetime.fromisoformat(record["finished"])).total_seconds() > SAMPLE_WITHIN_S
+    ]
+    if born.get("sampled") and judged:
+        # A sample follows each judged pass: none since the first of them is a sampler that fails
+        first = dt.datetime.fromisoformat(min(record["start"] for record in judged))
+        if not any(time > first for time, _ in trend.read(run_dir)):
+            failures.append(f"no sample since {first.isoformat()}: the sampler fails")
     if records and all(record["verdict"] in NOT_JUDGED for record in records):
         # Not while the first planning pass is still to come: a run set up after it waits for the
         # next

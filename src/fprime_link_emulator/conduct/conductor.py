@@ -450,6 +450,7 @@ def conduct(run: Run, once: bool = False) -> int:
     (run.run_dir / STOP_REQUEST).unlink(missing_ok=True)
     # The report job is given the run directory only: the rest it reads here
     born["plan"] = str(run.plan)
+    born["sampled"] = run.sample is not None
     born["planning_kinds"] = sorted(run.planning_kinds)
     born["known_issues"] = None if run.known_issues is None else str(run.known_issues)
     born["trend_rules"] = None if run.trend_rules is None else str(run.trend_rules)

@@ -138,6 +138,14 @@ def test_a_series_starts_afresh_when_what_it_resets_on_changes(tmp_path):
 # Report
 
 
+def test_a_sample_cut_short_is_dropped_and_the_next_starts_a_line(tmp_path):
+    trend.append(tmp_path, {"rss": 1.0}, NOW)
+    with (tmp_path / trend.SAMPLES).open("a") as stream:
+        stream.write('{"time": "2026-12-18T13:0')
+    trend.append(tmp_path, {"rss": 3.0}, NOW + dt.timedelta(hours=2))
+    assert [values["rss"] for _, values in trend.read(tmp_path)] == [1.0, 3.0]
+
+
 def conductor_json(run_dir, plan=None, **more):
     born = {"first_start": (NOW - dt.timedelta(hours=1)).isoformat(), **more}
     if plan is not None:
@@ -268,6 +276,30 @@ def test_a_silent_conductor_fails_every_window_unless_stopped_on_purpose(tmp_pat
         assert summary["verdict"] == "fail" and "silent" in summary["failures"][0]
     conductor_json(tmp_path, stopped=(NOW + dt.timedelta(hours=1)).isoformat())
     assert report.build(tmp_path, now=late, stale_after_s=16 * 3600)["verdict"] == "pass"
+    # The watch of a run meant to go on gives a stop its time, and then fails on it
+    watch = report.build(
+        tmp_path, now=late, stale_after_s=16 * 3600, since=late - dt.timedelta(hours=2)
+    )
+    assert watch["verdict"] == "fail" and "stopped" in watch["failures"][0]
+    soon_after = NOW + dt.timedelta(hours=3)
+    watch = report.build(tmp_path, now=soon_after, stale_after_s=16 * 3600, since=NOW)
+    assert watch["verdict"] == "pass"
+
+
+def test_a_run_that_samples_fails_the_window_of_a_judged_pass_without_a_sample(tmp_path):
+    conductor_json(tmp_path, sampled=True)
+    records.append_record(tmp_path, record("a"))
+    just = NOW + dt.timedelta(minutes=8)
+    assert report.build(tmp_path, now=just)["verdict"] == "pass"  # the sample may be on its way
+    later = NOW + dt.timedelta(hours=1)
+    summary = report.build(tmp_path, now=later)
+    assert summary["verdict"] == "fail" and "sampler" in summary["failures"][0]
+    trend.append(tmp_path, {"rss": 1.0}, NOW + dt.timedelta(minutes=7))
+    assert report.build(tmp_path, now=later)["verdict"] == "pass"
+    # The next window has no judged pass and owes no sample
+    assert (
+        report.build(tmp_path, now=later, since=NOW + dt.timedelta(minutes=30))["verdict"] == "pass"
+    )
 
 
 def test_a_pass_without_a_record_fails_the_window_it_ended_in(tmp_path):
