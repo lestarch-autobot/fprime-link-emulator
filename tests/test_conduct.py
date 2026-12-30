@@ -4,6 +4,7 @@ import datetime as dt
 import json
 import sys
 import threading
+import time
 
 import pytest
 import yaml
@@ -664,6 +665,106 @@ def test_the_ground_is_started_and_stopped_with_the_conductor(tmp_path):
     run.ground = conductor.Ground(("no-such-ground-command",), tmp_path)
     with pytest.raises(conductor.ConductError):
         conductor.conduct(run)
+
+
+def a_ground(tmp_path):
+    """A ground that writes when it starts and when it is stopped, and its file"""
+    marks = tmp_path / "marks"
+    script = (
+        "import pathlib, signal, sys, time\n"
+        f"def mark(word): pathlib.Path({str(marks)!r}).open('a').write(word + '\\n')\n"
+        "signal.signal(signal.SIGTERM, lambda *_: (mark('down'), sys.exit(0)))\n"
+        "mark('up')\n"
+        "time.sleep(60)"
+    )
+    return conductor.Ground((sys.executable, "-c", script), tmp_path), marks
+
+
+def wait_for(marks, text):
+    deadline = time.monotonic() + 20
+    while not (marks.exists() and marks.read_text() == text):
+        assert time.monotonic() < deadline, (
+            f"the ground wrote {marks.read_text() if marks.exists() else None!r}"
+        )
+        time.sleep(0.05)
+
+
+def test_the_ground_is_started_again_when_asked_and_no_pass_is_near(tmp_path):
+    ground, marks = a_ground(tmp_path)
+    asked = []
+    run = a_run(tmp_path, ground=ground)
+    run.restart_gap_s = 1.0
+
+    def restart(now):
+        wait_for(marks, "up\n" if not asked else "up\ndown\nup\n")
+        asked.append(now)
+        return len(asked) == 1
+
+    run.restart_ground = restart
+    # Asked before "a" (3 s away: quiet), not before "b" (0.6 s after "a" starts), nor in "b"
+    write_plan(run.plan, [planned("a", soon(3.0), 0.3), planned("b", soon(3.6), 0.3)])
+    conductor.conduct(run)
+    assert len(asked) == 1
+    assert marks.read_text() == "up\ndown\nup\ndown\n"  # the first was stopped before the second
+    assert [item["verdict"] for item in records.read_records(run.run_dir)] == ["pass", "pass"]
+
+
+def test_the_ground_is_not_started_again_in_a_pass_whose_test_has_ended(tmp_path):
+    ground, marks = a_ground(tmp_path)
+    asked = []
+    run = a_run(tmp_path, ground=ground, restart_ground=lambda now: asked.append(now) or True)
+    run.restart_gap_s = 0.5
+    write_plan(
+        run.plan, [planned("a", soon(0.3), 3)]
+    )  # its test ends at once: the pass is still open
+    conductor.conduct(run)
+    assert not asked and marks.read_text().count("up") == 1
+    assert [item["verdict"] for item in records.read_records(run.run_dir)] == ["pass"]
+
+
+def test_a_ground_that_does_not_start_again_is_started_at_the_next_turn(tmp_path, monkeypatch):
+    ground, marks = a_ground(tmp_path)
+    start, calls = conductor.start_ground, []
+
+    def failing_once(*given):
+        calls.append(given)
+        if len(calls) == 2:
+            raise conductor.ConductError("the ground did not answer")
+        return start(*given)
+
+    monkeypatch.setattr(conductor, "start_ground", failing_once)
+    asked = []
+
+    def restart(now):
+        wait_for(marks, "up\n")
+        asked.append(now)
+        return len(asked) == 1
+
+    run = a_run(tmp_path, ground=ground, restart_ground=restart)
+    run.restart_gap_s = 1.0
+    write_plan(run.plan, [planned("a", soon(3.0), 0.3), planned("b", soon(3.6), 0.3)])
+    assert conductor.conduct(run) == 0
+    assert len(calls) == 3 and marks.read_text().count("up") == 2
+    assert [item["verdict"] for item in records.read_records(run.run_dir)] == ["pass", "pass"]
+
+
+def test_a_ground_is_stopped_only_when_its_whole_group_is_gone(tmp_path):
+    """A launcher that ends at once and leaves its server to end later, as fprime-yamcs does"""
+    script = (
+        "import signal, subprocess, sys, time\n"
+        "child = 'import signal, time; '\n"
+        "child += 'signal.signal(signal.SIGTERM, lambda *_: (time.sleep(2), exit()));'\n"
+        "child += 'time.sleep(60)'\n"
+        "subprocess.Popen([sys.executable, '-c', child])\n"
+        "time.sleep(60)"
+    )
+    process = conductor.start_ground(
+        conductor.Ground((sys.executable, "-c", script), tmp_path), tmp_path
+    )
+    time.sleep(1)  # the server is up
+    began = time.monotonic()
+    conductor.stop_ground(process)
+    assert time.monotonic() - began > 1.5 and not conductor._group_lives(process.pid)
 
 
 def test_a_test_that_hangs_is_ended_and_its_pass_fails(tmp_path, monkeypatch):
