@@ -4,6 +4,7 @@ import datetime as dt
 import json
 import sys
 import threading
+import time
 
 import pytest
 import yaml
@@ -664,6 +665,31 @@ def test_the_ground_is_started_and_stopped_with_the_conductor(tmp_path):
     run.ground = conductor.Ground(("no-such-ground-command",), tmp_path)
     with pytest.raises(conductor.ConductError):
         conductor.conduct(run)
+
+
+def test_the_ground_is_started_again_when_asked_and_no_pass_is_near(tmp_path):
+    starts = tmp_path / "starts"
+    script = (
+        "import pathlib, time\n"
+        f"with pathlib.Path({str(starts)!r}).open('a') as file: file.write('up\\n')\n"
+        "time.sleep(60)"
+    )
+    asked = []
+    run = a_run(tmp_path, ground=conductor.Ground((sys.executable, "-c", script), tmp_path))
+    run.restart_gap_s = 1.0
+
+    def restart(now):
+        while not starts.exists():  # the first ground has started
+            time.sleep(0.05)
+        asked.append(now)
+        return len(asked) == 1
+
+    run.restart_ground = restart
+    # Asked before "a" (2 s away: quiet), not before "b" (0.6 s after "a" starts), and after "b"
+    write_plan(run.plan, [planned("a", soon(2.0), 0.3), planned("b", soon(2.6), 0.3)])
+    conductor.conduct(run)
+    assert starts.read_text() == "up\nup\n" and len(asked) == 2
+    assert [item["verdict"] for item in records.read_records(run.run_dir)] == ["pass", "pass"]
 
 
 def test_a_test_that_hangs_is_ended_and_its_pass_fails(tmp_path, monkeypatch):

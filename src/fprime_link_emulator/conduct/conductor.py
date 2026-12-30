@@ -94,6 +94,9 @@ class Run:
     ground: Ground | None = None
     control: str | None = None  # control endpoint of the link emulator: it is given the plan
     keep_planned: Callable[[dt.datetime], None] | None = None  # writes further passes into the plan
+    # Asked while no pass is nearer than restart_gap_s: True stops the ground and starts it again
+    restart_ground: Callable[[dt.datetime], bool] | None = None
+    restart_gap_s: float = 900
     endless: bool = True  # wait for the planner when no pass is left; false ends the run there
     # Kinds of pass that plan the others (an uplink of the schedule). A pass of another kind is not
     # judged until one of these has run in this run. Empty: every pass is judged from the start.
@@ -519,6 +522,20 @@ def conduct(run: Run, once: bool = False) -> int:
                     records.append_record(run.run_dir, record_of(item, "missed"))
                 done.add(item["name"])
             item = next_pass(passes, done, now)
+            if ground is not None and run.restart_ground is not None:
+                quiet = (
+                    item is None
+                    or (item["start"] - now).total_seconds() - run.lead_s(item) >= run.restart_gap_s
+                )
+                if quiet and run.restart_ground(now):
+                    # Between passes, so no test loses it. A ground that does not come back ends
+                    # the conductor, as at the start
+                    print(f"{stamp()} the ground is started again", flush=True)
+                    stop_ground(ground)
+                    ground = None
+                    ground = start_ground(run.ground, run.run_dir)
+                    loader.loaded = None  # the emulator started with the ground has no plan
+                    loader.load(wait_s=60)
             if item is None:
                 if once or not run.endless:
                     break
