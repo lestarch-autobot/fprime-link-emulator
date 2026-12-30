@@ -224,6 +224,31 @@ def test_a_restart_fails_unless_a_disturbance_that_restarts_ran(tmp_path):
     assert report.build(tmp_path, now=NOW + dt.timedelta(hours=1))["verdict"] == "fail"
 
 
+def test_a_restart_meant_in_one_pass_may_show_in_the_next_once(tmp_path):
+    """The start count is read as a pass opens, the disturbance acts later in it"""
+    conductor_json(tmp_path)
+    meant = {"name": "kill", "restarts": True, "ran": NOW.isoformat(), "exit_code": 0}
+    same = {"boot_count_before": 4, "boot_count": 4}
+    risen = {"boot_count_before": 4, "boot_count": 5}
+    records.append_record(tmp_path, record("a", observed=same, disturbance=meant))
+    assert report.restarts_pending(records.read_records(tmp_path)) == 1
+    records.append_record(tmp_path, record("b", verdict="stopped", minutes=10))
+    records.append_record(tmp_path, record("c", minutes=20, observed=risen))
+    assert report.restarts_pending(records.read_records(tmp_path)) == 0
+    assert report.build(tmp_path, now=NOW + dt.timedelta(hours=1))["verdict"] == "pass"
+    # The allowance is spent: the next rise has no cause
+    again = {"boot_count_before": 5, "boot_count": 6}
+    records.append_record(tmp_path, record("d", minutes=30, observed=again))
+    summary = report.build(tmp_path, now=NOW + dt.timedelta(hours=1))
+    assert summary["verdict"] == "fail" and summary["restarts"] == 1
+    # A reading that shows no rise ends the allowance of the passes before it
+    (tmp_path / "passes.jsonl").unlink()
+    records.append_record(tmp_path, record("a", observed=same, disturbance=meant))
+    records.append_record(tmp_path, record("b", minutes=10, observed=same))
+    records.append_record(tmp_path, record("c", minutes=20, observed=risen))
+    assert report.build(tmp_path, now=NOW + dt.timedelta(hours=1))["verdict"] == "fail"
+
+
 def test_a_disturbance_whose_command_failed_fails_the_pass(tmp_path):
     conductor_json(tmp_path)
     disturbance = {"name": "kill", "restarts": True, "ran": NOW.isoformat(), "exit_code": 255}

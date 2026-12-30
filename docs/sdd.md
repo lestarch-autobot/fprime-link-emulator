@@ -75,7 +75,7 @@ in which the link passes data.
 | LE-055 | The conductor shall switch flight software on inside configured wake windows and off outside them. | Unit Test |
 | LE-056 | The conductor shall never send to flight software. | Inspection |
 | LE-060 | A report shall judge the passes recorded in its window: with a window, those since the last such report, each once; without, all. | Unit Test |
-| LE-061 | A report shall fail on a failed or missed pass in its window, a restart of flight software not caused by a disturbance that restarts and ran, a pass that ended in the window without a record, and a conductor silent for longer than a given time unless stopped on purpose. | Unit Test |
+| LE-061 | A report shall fail on a failed or missed pass in its window, a rise of the start count beyond one for each disturbance that restarts and ran since the count was last read, a pass that ended in the window without a record, and a conductor silent for longer than a given time unless stopped on purpose. | Unit Test |
 | LE-062 | A failure covered by a known issue shall be stated and shall not fail the report; an entry shall name the address of its issue; a pass shall be let through only when all its failures are covered; the report shall count how often each entry was seen. | Unit Test |
 | LE-063 | The report shall fit a line to each sampled series from at least 10 samples, state a rise only at R² ≥ 0.7, give the time the line reaches a configured limit, and fail on a rise only under a rule marked to fail. | Unit Test |
 | LE-070 | A tool shall write the plan of a long run in blocks from an epoch: a planning pass, then data passes, each block depending on the seed, its index and the rules only, within a configured budget. | Unit Test |

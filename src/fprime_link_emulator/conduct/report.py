@@ -65,23 +65,52 @@ def planning_to_come(plan, now: dt.datetime, kinds: set[str]) -> bool:
         return False
 
 
-def restarted(record: dict) -> str | None:
-    """What says the flight software started again in the pass, unless that was meant: a device
-    woken for each pass, or a disturbance that restarts it and ran."""
+def _restarting(record: dict) -> bool:
+    disturbance = record.get("disturbance") or {}
+    return bool(disturbance.get("restarts") and disturbance.get("ran"))
+
+
+def restarts_pending(records: list[dict]) -> int:
+    """How many restarts the next reading of the start count may show: the disturbances that
+    restart the flight software and ran since the last record that read it, less the restarts
+    that record already showed. The test of a pass asks this before it judges its own reading."""
+    pending = 0
+    for record in records:
+        pending = _after(record, pending)[1]
+    return pending
+
+
+def _after(record: dict, pending: int) -> tuple[str | None, int]:
+    """What the record says of a restart that was not meant, and the restarts still to show after
+    it. A disturbance acts after its pass opened, where the start count is read: its restart
+    shows in this record or in a later one, so it is allowed in either, once."""
     observed = record.get("observed") or {}
     before, count = observed.get("boot_count_before"), observed.get("boot_count")
-    if before is None or count is None or count == before or observed.get("wakes"):
-        return None
-    disturbance = record.get("disturbance") or {}
-    if disturbance.get("restarts") and disturbance.get("ran") and count == before + 1:
-        return None
-    return f"the flight software restarted (start count {before} to {count})"
+    allowed = pending + _restarting(record)
+    if before is None or count is None:
+        return None, allowed
+    if observed.get("wakes"):  # a device woken for each pass starts again each time
+        return None, 0
+    rise = count - before
+    if 0 <= rise <= allowed:
+        # A reading ends what was pending before it; the disturbance of this pass may still act
+        return None, min(allowed - rise, int(_restarting(record)))
+    return f"the flight software restarted (start count {before} to {count})", 0
 
 
-def failures_of(record: dict) -> list[str]:
-    """Every reason the record gives to fail its pass."""
+def restarted(records: list[dict]) -> list[str | None]:
+    """For each record, what says the flight software started again without a cause: a rise of
+    the start count beyond the disturbances that restart it and ran since the reading before."""
+    found, pending = [], 0
+    for record in records:
+        said, pending = _after(record, pending)
+        found.append(said)
+    return found
+
+
+def failures_of(record: dict, restart: str | None = None) -> list[str]:
+    """Every reason the record gives to fail its pass; `restart` is what `restarted` said of it."""
     found = []
-    restart = restarted(record)
     if restart:
         found.append(restart)
     if record["verdict"] == "fail":
@@ -126,13 +155,13 @@ def build(  # pylint: disable=too-many-locals,too-many-branches
     usage = {item.key: {"issue": item.issue, "seen": 0, "seen_in_window": 0} for item in known}
     failures, covered, events, disturbed = [], [], {}, {}
     files = invalid = restarts = in_window = 0
-    for record in records:
+    for record, restart in zip(records, restarted(records), strict=True):
         inside = since is None or dt.datetime.fromisoformat(record["finished"]) > since
         in_window += inside
         observed = record.get("observed") or {}
         files += observed.get("files", 0)
         invalid += len(observed.get("invalid", []))
-        restarts += restarted(record) is not None
+        restarts += restart is not None
         for text, count in (observed.get("events") or {}).items():
             events[text] = events.get(text, 0) + count
             for item in known:
@@ -144,7 +173,7 @@ def build(  # pylint: disable=too-many-locals,too-many-branches
             tally = disturbed.setdefault(name, {"passes": 0, "failed": 0})
             tally["passes"] += 1
             tally["failed"] += record["verdict"] not in ("pass", *NOT_JUDGED)
-        for text in failures_of(record):
+        for text in failures_of(record, restart):
             item = known_issues.find(known, "failure", text)
             if item is not None:
                 usage[item.key]["seen"] += 1

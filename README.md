@@ -396,9 +396,10 @@ fprime-link-emulator-report run --window --stale-hours 16
   seen, so an entry that never fires is visible; take it out in the change that fixes the
   issue. Nothing reads the state of an issue. Event entries are for the test of a pass to
   apply; the report counts them.
-- **A restart of flight software fails**, unless the pass had a disturbance with
-  `restarts: true` that ran and the start count rose by exactly one. The report reads
-  `boot_count_before` and `boot_count` from what the test observed.
+- **A restart of flight software fails**, unless a disturbance with `restarts: true` ran
+  since the start count was last read: each allows one rise, in its own pass or the next
+  that reads the count. The report reads `boot_count_before` and `boot_count` from what the
+  test observed; `report.restarts_pending(records)` gives a test the same allowance.
 - **Growth.** `trend_rules` says what is asked of each sampled series:
 
   ```yaml
