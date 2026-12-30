@@ -34,6 +34,8 @@ POWER_LOG = "power.jsonl"
 POWER_RETRY_S = 20
 # File in the run directory by which a stop script says that the stop to come is on purpose
 STOP_REQUEST = "stop-requested"
+# A test started late, after its pass ended, still gets this long
+GIVE_UP_MIN = dt.timedelta(seconds=60)
 # The plan is read again, and the planner asked, this often while waiting for a pass
 TICK_S = 30
 IDLE_S = 600
@@ -105,6 +107,8 @@ class Run:
     disturbances: dict[str, Disturbance] = dataclasses.field(default_factory=dict)
     known_issues: Path | None = None  # outcomes that do not fail a pass (known.py)
     trend_rules: Path | None = None  # what is asked of the sampled series (trend.py)
+    # A test still running this long after its pass ended hangs: it is ended, and the pass fails
+    test_timeout_s: float = 1800
 
     @property
     def results(self) -> Path:
@@ -237,7 +241,8 @@ def run_test(run: Run, item: dict, stop: list) -> dict:
         known = run.disturbances.get(item["disturbance"], Disturbance(item["disturbance"]))
         disturber = _Disturber(known, item, run.test_cwd)
         disturber.start()
-    stopped = False
+    stopped = hung = False
+    give_up = item["end"] + dt.timedelta(seconds=run.test_timeout_s)
     with (run.results / f"{item['name']}.log").open("w", encoding="utf-8") as log:
         with subprocess.Popen(
             run.test_command(item),
@@ -250,6 +255,9 @@ def run_test(run: Run, item: dict, stop: list) -> dict:
                 if stop and not stopped:
                     stopped = True
                     os.killpg(process.pid, signal.SIGINT)
+                if not stopped and not hung and utc_now() > max(give_up, started + GIVE_UP_MIN):
+                    hung = True
+                    os.killpg(process.pid, signal.SIGKILL)
                 try:
                     process.wait(timeout=1.0)
                 except subprocess.TimeoutExpired:
@@ -264,7 +272,10 @@ def run_test(run: Run, item: dict, stop: list) -> dict:
     )
     if disturber is not None:
         record["disturbance"] = disturber.finish()
-    if run.junit is not None and code != 0 and not stopped:
+    if hung:
+        said = f"still running {run.test_timeout_s:.0f} s after the pass ended; it was ended"
+        record["failures"] = [{"test": "test", "message": said}]
+    elif run.junit is not None and code != 0 and not stopped:
         record["failures"] = junit_failures(run.junit(item))
     return record
 

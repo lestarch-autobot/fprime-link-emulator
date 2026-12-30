@@ -558,6 +558,15 @@ def test_the_ground_is_started_and_stopped_with_the_conductor(tmp_path):
         conductor.conduct(run)
 
 
+def test_a_test_that_hangs_is_ended_and_its_pass_fails(tmp_path, monkeypatch):
+    monkeypatch.setattr(conductor, "GIVE_UP_MIN", dt.timedelta(seconds=0))
+    run = a_run(tmp_path, "import time; time.sleep(60)", test_timeout_s=1)
+    write_plan(run.plan, [planned("a", soon(0.2), 1)])
+    assert conductor.conduct(run, once=True) == 0
+    (record,) = records.read_records(run.run_dir)
+    assert record["verdict"] == "fail" and "it was ended" in record["failures"][0]["message"]
+
+
 def test_a_stop_on_purpose_is_on_record_and_the_test_in_progress_is_stopped(tmp_path):
     run = a_run(tmp_path, "import time; time.sleep(30)")
     write_plan(run.plan, [planned("a", soon(0.2), 60)])

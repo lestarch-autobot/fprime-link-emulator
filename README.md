@@ -320,6 +320,7 @@ stress: stress.yml                 # rules that keep the plan filled (below)
 sample: [./sample.sh]              # prints a JSON object of numbers; run after each pass
 known_issues: known-issues.yml
 trend_rules: trends.yml
+test_timeout_s: 1800               # a test still running this long after its pass ended is ended; the pass fails
 power: {on: [./power.sh, "on"], off: [./power.sh, "off"], lead_s: 90, tail_s: 30}
 disturbances:
   kill: {command: [./kill.sh], at_fraction: 0.5, restarts: true}

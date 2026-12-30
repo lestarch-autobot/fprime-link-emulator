@@ -43,7 +43,7 @@ from . import conductor, stressplan
 _KEYS = {
     "run_dir", "plan", "test_cwd", "tests", "junit", "observed", "planning_kinds", "ground",
     "control", "stress", "sample", "known_issues", "trend_rules", "power", "disturbances",
-    "endless",
+    "endless", "test_timeout_s",
 }  # fmt: skip
 
 
@@ -124,6 +124,8 @@ def load(path: Path) -> conductor.Run:  # pylint: disable=too-many-locals
         known_issues=located("known_issues"),
         trend_rules=located("trend_rules"),
     )
+    if data.get("test_timeout_s") is not None:
+        run.test_timeout_s = float(data["test_timeout_s"])
     for key in ("junit", "observed"):
         if data.get(key) is not None:
             template = (str(data[key]),)
