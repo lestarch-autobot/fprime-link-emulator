@@ -4,8 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "fprime-link-emulator"
-version = "0.2.0"
-description = "Man-in-the-middle TCP link emulator for F Prime flight-to-ground links"
+version = "0.3.0"
+description = "Link emulator and ground-operations simulator for F Prime: pass plans, conducted runs, soak reports"
 readme = "README.md"
 requires-python = ">=3.10"
 license = { text = "Apache-2.0" }
@@ -19,6 +19,9 @@ dev = ["pytest>=7", "ruff>=0.4", "fprime-gds>=4.1.0"]
 fprime-link-emulator = "fprime_link_emulator.cli:main"
 fprime-link-emulator-ctl = "fprime_link_emulator.cli:ctl_main"
 fprime-link-emulator-plan = "fprime_link_emulator.passplan:plan_main"
+fprime-link-emulator-conduct = "fprime_link_emulator.conduct.settings:main"
+fprime-link-emulator-report = "fprime_link_emulator.conduct.report:main"
+fprime-link-emulator-stressplan = "fprime_link_emulator.conduct.stressplan:main"
 
 # fprime-gds loads this only when it is installed; the module needs the "framing" extra
 [project.entry-points.fprime_gds]

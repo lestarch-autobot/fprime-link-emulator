@@ -8,6 +8,10 @@ directions and degrades it on command: limited rate, delay, corruption, loss and
 communication windows. It needs no change to flight or ground code, is commandable while
 running, and logs every injected fault so anomalies can be traced to their cause.
 
+The package also conducts a run against a pass plan (`conduct/`): it runs the test of each
+pass at its time, keeps the record, and judges and reports it for a repeating job. That part
+uses the pass plan only; it does not need the proxy.
+
 "Downlink" is flight-to-ground; "uplink" is ground-to-flight. A "com window" is a period
 in which the link passes data.
 
@@ -62,6 +66,20 @@ in which the link passes data.
 | LE-045 | A pass may name a time before its planned end at which its radio stops; the pass shall be over at that time. | Unit Test |
 | LE-046 | The generator shall draw the loop of each pass and the early radio stop of short and evening passes from the seed and the date, at configured chances, without changing the pass times of that seed. | Unit Test |
 | LE-047 | An operator window override shall not take the flight connection down, and shall restore a refused one. | Unit Test |
+| LE-048 | A pass of a pass plan may name a disturbance; the proxy shall not act on it. | Unit Test |
+| LE-050 | The conductor shall run the test command of each pass of the plan once, a configured time before the pass starts, and record its verdict; a pass that ended untested since the conductor first started shall be recorded as missed, and a test ended by a stop of the conductor as stopped. | Unit Test |
+| LE-051 | The conductor shall start a configured ground command before the first pass and stop it, and nothing else, when it ends. | Unit Test |
+| LE-052 | With planning kinds configured, a pass of another kind shall be recorded as waiting, untested, until a pass of a planning kind has been tested in the run. | Unit Test |
+| LE-053 | The conductor shall run the command of the disturbance a pass names at its configured time in the pass, unless the test has ended, and record whether it ran and its result. | Unit Test |
+| LE-054 | The conductor shall record the failures of the test's JUnit report and what the test observed, and take a sample of resources after each tested pass; a sampler that fails shall not stop the run. | Unit Test |
+| LE-055 | The conductor shall switch flight software on inside configured wake windows and off outside them. | Unit Test |
+| LE-056 | The conductor shall never send to flight software. | Inspection |
+| LE-060 | A report shall judge the passes recorded in its window: with a window, those since the last such report, each once; without, all. | Unit Test |
+| LE-061 | A report shall fail on a failed or missed pass in its window, a restart of flight software not caused by a disturbance that restarts and ran, a pass that ended in the window without a record, and a conductor silent for longer than a given time unless stopped on purpose. | Unit Test |
+| LE-062 | A failure covered by a known issue shall be stated and shall not fail the report; an entry shall name the address of its issue; a pass shall be let through only when all its failures are covered; the report shall count how often each entry was seen. | Unit Test |
+| LE-063 | The report shall fit a line to each sampled series from at least 10 samples, state a rise only at R² ≥ 0.7, give the time the line reaches a configured limit, and fail on a rise only under a rule marked to fail. | Unit Test |
+| LE-070 | A tool shall write the plan of a long run in blocks from an epoch: a planning pass, then data passes, each block depending on the seed, its index and the rules only, within a configured budget. | Unit Test |
+| LE-071 | Each data pass shall carry at most one disturbance, drawn by weight or placed once in every N-th block; configured blocks shall be silent or carry one long undisturbed pass. | Unit Test |
 
 ## External References
 
@@ -101,6 +119,17 @@ emulator itself is TCP only.
 | `control.py` | Control channel server and command interpreter |
 | `cli.py` | `fprime-link-emulator` and `fprime-link-emulator-ctl` entry points |
 | `gds_plugin.py` | `fprime-gds` start-up plugin (`GdsApp`): builds the emulator command line from the options of the launch |
+| `conduct/conductor.py` | The conductor: timing, the test of each pass, ground, power, disturbances, samples |
+| `conduct/records.py` | The record of a run (`passes.jsonl`), safe against a cut last line |
+| `conduct/report.py` | Judging and the Markdown report: windows, known issues, restarts, trends |
+| `conduct/known.py` | Known issues: entries tied to the address of an issue |
+| `conduct/trend.py` | Samples and least-squares trends of resources |
+| `conduct/stressplan.py` | Plan of a long run: seeded blocks with disturbances |
+| `conduct/settings.py` | A run described in a YAML file; `fprime-link-emulator-conduct` |
+
+`conduct/` imports `passplan.py` and, only to hand the plan to a running emulator, the
+control client of `cli.py`. It imports no ground system: tests, ground and sampler are
+commands of the project.
 
 `DirectionShaper`, the schedule and the framer never touch sockets or the wall clock; the
 caller passes the time in. They are the units under unit test, and they are what makes a
@@ -234,6 +263,7 @@ Unit tests (`tests/`), written from the requirements and this design:
 | `test_passplan.py` | LE-040–046 | loop and radio stop seeded, both loops drawn, early stops only on short and evening passes and inside the pass, pass times unchanged by the chances; bad loop, radio stop and chances rejected; the window closes at the radio stop and the link is down only after a closed-loop pass; every day has a morning and an evening pass and 0 to 3 short passes within the rule ranges and the gap; a day is the same in overlapping plans; short passes that do not fit are dropped; daylight-saving change; invalid rules and plans rejected; open only inside a pass by the wall clock; the core loads a plan and keeps it on a new seed; the command writes YAML and JSON the emulator reads |
 | `test_config_control.py` | LE-019, 021–027 | YAML and JSON load; defaults; each invalid field rejected; loopback default; every command; invalid command, key and value leave state unchanged; event record format; forward suppression |
 | `test_gds_plugin.py` | LE-037, 038 | registered as a `gds_app` plugin; no flight endpoint starts nothing; ground endpoint from the `ip` and `tcp-fast-server` adapters; explicit options passed on; adapter without a TCP server; each invalid option rejected |
+| `test_conduct.py` | LE-048, 050–055, 060–063, 070, 071 | record with a cut last line; known issues: one thing and an issue per entry, event by name, failure by substring; trends: rise, limit date, too few samples, noise, constant, reset; report: window and history, each record judged once, known failure covered and counted, uncovered failure, restart with and without a disturbance that restarts, failed disturbance command, silent conductor, pass without a record by window, rising series with and without `fail`, waiting passes; stress plan: reproducible valid blocks within budget, share left alone, placed disturbances, silent and drain blocks, plan file contents, invalid rules; conductor with real processes: order and verdicts, missed, waiting, JUnit failures and observations, disturbance timing, samples, planner, ground start and stop, stop on purpose, power; settings file read and invalid settings refused |
 
 Integration tests (`tests/test_integration.py`), real sockets on loopback:
 

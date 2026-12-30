@@ -30,7 +30,11 @@ the ground system. Neither flight nor ground code changes; only a port number do
   CCSDS TM framing adds whole-frame faults, per-packet-type counters and faults
   targeted by packet type.
 
-The emulator is TCP only. Design and requirements: [docs/sdd.md](docs/sdd.md).
+It also plays the ground operator of a pass plan ([Conducted runs](#conducted-runs)): a
+conductor runs the test of each pass at its time, keeps the record, and a report judges it.
+That part needs the pass plan only, not the proxy, so it also serves a run over a real radio.
+
+The proxy is TCP only. Design and requirements: [docs/sdd.md](docs/sdd.md).
 
 ## Install
 
@@ -277,6 +281,136 @@ daylight-saving change. A plan may also be written by hand: `pass_plan: 1`, a `t
 `passes`, each with `start` and `end`, and optionally a `kind`, a `loop`, a `radio_end` and a
 unique `name` of letters, digits, `.`, `_` and `-`. Rules that could give passes closer than the gap, also
 from one day to the next, are refused. See [examples/pass-plan.yaml](examples/pass-plan.yaml).
+
+## Conducted runs
+
+A conducted run is a long run of flight software against a pass plan, with no person in it:
+a soak. Three tools, all from the base install (PyYAML only):
+
+| Tool | Does |
+|---|---|
+| `fprime-link-emulator-conduct soak.yml` | The conductor: starts the ground, runs the test of each pass at its time, records it, samples resources, applies disturbances. Runs until stopped. |
+| `fprime-link-emulator-report RUN_DIR` | Judges the record and prints a Markdown report; exit 1 when it fails. For a repeating CI job. |
+| `fprime-link-emulator-stressplan rules.yml plan.json` | Writes the pass plan of a long run from seeded rules. The conductor does this itself when its settings name the rules. |
+
+The conductor never talks to flight software. The work of a pass is a test that the project
+supplies (any command; exit 0 passes), so the ground system can be `fprime-gds`, YAMCS or
+anything else.
+
+### Settings of a run
+
+```yaml
+run_dir: run                       # paths are relative to this file
+plan: run/pass-plan.json
+test_cwd: test/ops
+tests:                             # by kind of pass; `default` tests the others
+  morning:
+    command: [pytest, test_morning.py, --pass, "{name}", "--junitxml={results}/{name}.xml"]
+    lead_s: 240                    # the test starts this long before its pass
+  default:
+    command: [pytest, test_pass.py, --pass, "{name}", "--junitxml={results}/{name}.xml"]
+junit: "{results}/{name}.xml"      # failures of the test go into the record
+observed: "{results}/{name}.json"  # what the test observed (JSON) goes into the record
+planning_kinds: [morning]          # other passes are not judged before the first of these
+ground:                            # started and stopped with the conductor
+  command: [fprime-yamcs, -c, fprime-gds.yml]
+  ready_url: http://localhost:8090/api/instances/fprime-project
+control: 127.0.0.1:50100           # the link emulator is given the plan, again when it changes
+stress: stress.yml                 # rules that keep the plan filled (below)
+sample: [./sample.sh]              # prints a JSON object of numbers; run after each pass
+known_issues: known-issues.yml
+trend_rules: trends.yml
+power: {on: [./power.sh, "on"], off: [./power.sh, "off"], lead_s: 90, tail_s: 30}
+disturbances:
+  kill: {command: [./kill.sh], at_fraction: 0.5, restarts: true}
+  loss:
+    command: [fprime-link-emulator-ctl, set, downlink.drop_prob, "0.1"]
+    after: [fprime-link-emulator-ctl, set, downlink.drop_prob, "0"]
+```
+
+Only `run_dir`, `plan` and `tests` are required. In a command, `{name}` and `{kind}` are of
+the pass, `{run_dir}`, `{results}` and `{plan}` of the run, and `{here}` is the directory of
+the settings file. `--check` reads the settings and the plan and conducts nothing. A project
+that needs more than commands builds a `conduct.conductor.Run` in Python and calls
+`conduct.conductor.conduct`.
+
+The run directory holds `passes.jsonl` (one line per pass: `pass`, `fail`, `missed`,
+`stopped` by a stop of the conductor, or `waiting` for the first planning pass),
+`samples.jsonl`, `results/`, `conductor.json` and the reports. A pass that ended while the
+conductor was down is recorded as `missed`. Stop the conductor with SIGTERM; a file
+`stop-requested` in the run directory beforehand tells the report that the stop was meant.
+
+### Plan of a long run
+
+`stress` rules cut the run into blocks from an `epoch`. Each block opens with its planning
+pass, the one uplink of the block, then data passes that only listen. Each data pass draws
+at most one disturbance; most draw none. A block depends on the seed, its index and the
+rules only, so a failure can be planned again exactly.
+
+```yaml
+epoch: 2026-12-30T00:00:00+00:00
+timezone: America/Los_Angeles
+seed: 20261221
+block_s: 14400
+budget: 58                          # what one planning pass may schedule, in units of `cost`
+planning: {kind: morning, length_s: [420, 480], cost: 5, gap_s: 330}
+data: {kind: short, length_s: [150, 360], gap_s: [240, 420], cost: 2}
+long: {kind: evening, every: 8, min_length_s: 300, cost: 3}
+drain: {every_blocks: 6, length_s: 1200}    # one long, undisturbed pass in every 6th block
+silent_every_blocks: 6              # such a block has its planning pass only
+disturbances:
+  none: {weight: 80}
+  radio-cut: {weight: 8, fraction: [0.3, 0.8]}   # built in: sets radio_end
+  loss: {weight: 6}                 # any other name: the conductor's settings say what it does
+  kill: {every_blocks: 2}           # not drawn: once in every 2nd block
+```
+
+`fprime-link-emulator-stressplan rules.yml plan.json --blocks 6` prints the first six blocks.
+The plan file holds the blocks so far and the planning pass of the next. A pass carries its
+`disturbance` in the plan, so its test can read what to expect.
+
+### Report
+
+```sh
+fprime-link-emulator-report run --window --stale-hours 16
+```
+
+- **Each report judges its own window.** With `--window`, only passes recorded since the
+  last `--window` report are judged. An earlier failure is history; it fails again only if
+  it happens again. Without `--window` the whole run is judged.
+- **What holds now is judged every time:** a conductor silent for `--stale-hours`, a pass
+  of the plan that ended without a record, and a series that keeps rising.
+- **Known issues do not fail.** `known_issues` lists outcomes that are reported as an issue:
+
+  ```yaml
+  - event: DataProducts.dpCat.DpFileXmitError     # an event by name
+    issue: https://github.com/owner/repo/issues/15
+    why: An open-loop pass whose radio stops early cuts the file in flight.
+  - failure: no data product came down            # a failure text of a test, as a substring
+    issue: https://github.com/owner/repo/issues/15
+    why: The same cut can leave a short pass with nothing.
+  ```
+
+  An entry without the address of its issue is refused. A failed pass is let through only
+  when every failure of its test is covered. The report counts how often each entry was
+  seen, so an entry that never fires is visible; take it out in the change that fixes the
+  issue. Nothing reads the state of an issue. Event entries are for the test of a pass to
+  apply; the report counts them.
+- **A restart of flight software fails**, unless the pass had a disturbance with
+  `restarts: true` that ran and the start count rose by exactly one. The report reads
+  `boot_count_before` and `boot_count` from what the test observed.
+- **Growth.** `trend_rules` says what is asked of each sampled series:
+
+  ```yaml
+  - {name: memory_kb, rise_percent: 5, resets_on: boot_count}
+  - {name: catalog_files, limit: 4096}
+  - {name: disk_free_kb, limit: 0, fail: true, rise_percent: 5}
+  ```
+
+  A least-squares line is fitted over the whole run (from the last change of `resets_on`),
+  from 10 samples and a fit of R² ≥ 0.7. A fitted rise of `rise_percent` is `rising`; it
+  fails the report only with `fail: true`. With a `limit`, the report gives the date the
+  line reaches it.
 
 ## Runtime control
 
