@@ -753,7 +753,8 @@ def test_a_ground_is_stopped_only_when_its_whole_group_is_gone(tmp_path):
     script = (
         "import signal, subprocess, sys, time\n"
         "child = 'import signal, time; '\n"
-        "child += 'signal.signal(signal.SIGTERM, lambda *_: (time.sleep(2), exit())); time.sleep(60)'\n"
+        "child += 'signal.signal(signal.SIGTERM, lambda *_: (time.sleep(2), exit()));'\n"
+        "child += 'time.sleep(60)'\n"
         "subprocess.Popen([sys.executable, '-c', child])\n"
         "time.sleep(60)"
     )
