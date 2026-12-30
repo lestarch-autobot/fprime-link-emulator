@@ -94,7 +94,8 @@ class Run:
     ground: Ground | None = None
     control: str | None = None  # control endpoint of the link emulator: it is given the plan
     keep_planned: Callable[[dt.datetime], None] | None = None  # writes further passes into the plan
-    # Asked while no pass is nearer than restart_gap_s: True stops the ground and starts it again
+    # Asked between passes, when none is open or nearer than restart_gap_s: True stops the ground
+    # and starts it again
     restart_ground: Callable[[dt.datetime], bool] | None = None
     restart_gap_s: float = 900
     endless: bool = True  # wait for the planner when no pass is left; false ends the run there
@@ -331,16 +332,31 @@ def start_ground(ground: Ground, run_dir: Path) -> subprocess.Popen:
     )
 
 
-def stop_ground(process: subprocess.Popen) -> None:
-    """Stop the process group this conductor started, and nothing else."""
-    if process.poll() is not None:
-        return
-    os.killpg(process.pid, signal.SIGTERM)
+def stop_ground(process: subprocess.Popen, ready_url: str | None = None) -> None:
+    """Stop the process group this conductor started, and nothing else. The group is gone when this
+    returns, and nothing answers at `ready_url`: a launcher may end before its server does."""
+    if process.poll() is None:
+        os.killpg(process.pid, signal.SIGTERM)
+        try:
+            process.wait(timeout=30)
+        except subprocess.TimeoutExpired:
+            pass
+    deadline = time.monotonic() + 30
+    while _group_lives(process.pid) or (ready_url is not None and answers(ready_url)):
+        if time.monotonic() >= deadline:
+            if _group_lives(process.pid):
+                os.killpg(process.pid, signal.SIGKILL)
+            break
+        time.sleep(0.2)
+    process.wait()
+
+
+def _group_lives(group: int) -> bool:
     try:
-        process.wait(timeout=30)
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        process.wait()
+        os.killpg(group, 0)
+    except (ProcessLookupError, PermissionError):
+        return False
+    return True
 
 
 class _PlanLoader:
@@ -522,20 +538,27 @@ def conduct(run: Run, once: bool = False) -> int:
                     records.append_record(run.run_dir, record_of(item, "missed"))
                 done.add(item["name"])
             item = next_pass(passes, done, now)
-            if ground is not None and run.restart_ground is not None:
-                quiet = (
-                    item is None
-                    or (item["start"] - now).total_seconds() - run.lead_s(item) >= run.restart_gap_s
+            if run.ground is not None and run.restart_ground is not None:
+                # No pass is open or near, tested or not: no test and no pass loses the ground
+                quiet = not any(
+                    other["end"] >= now
+                    and (other["start"] - now).total_seconds() - run.lead_s(other)
+                    < run.restart_gap_s
+                    for other in passes
                 )
-                if quiet and run.restart_ground(now):
-                    # Between passes, so no test loses it. A ground that does not come back ends
-                    # the conductor, as at the start
+                if ground is None or (quiet and run.restart_ground(now)):
+                    # A ground that does not come back is started at each turn until it does: the
+                    # passes meanwhile are tested without it and fail, and the run goes on
                     print(f"{stamp()} the ground is started again", flush=True)
-                    stop_ground(ground)
-                    ground = None
-                    ground = start_ground(run.ground, run.run_dir)
-                    loader.loaded = None  # the emulator started with the ground has no plan
-                    loader.load(wait_s=60)
+                    try:
+                        if ground is not None:
+                            stop_ground(ground, run.ground.ready_url)
+                        ground = None
+                        ground = start_ground(run.ground, run.run_dir)
+                        loader.loaded = None  # the emulator started with the ground has no plan
+                        loader.load(wait_s=60)
+                    except ConductError as error:
+                        print(f"{stamp()} {error}", flush=True)
             if item is None:
                 if once or not run.endless:
                     break
