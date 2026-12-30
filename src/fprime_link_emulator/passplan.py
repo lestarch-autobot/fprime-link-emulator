@@ -29,7 +29,7 @@ MAX_SHORT_PASSES = 24
 NAME = re.compile(r"[A-Za-z0-9._-]{1,64}")
 _PLAN_KEYS = ("pass_plan", "seed", "timezone", "rules", "passes")
 LOOPS = ("open", "closed")
-_PASS_KEYS = ("name", "kind", "start", "end", "loop", "radio_end")
+_PASS_KEYS = ("name", "kind", "start", "end", "loop", "radio_end", "disturbance")
 
 
 @dataclass(frozen=True)
@@ -116,6 +116,8 @@ class Pass:
     loop: str = "open"
     # When the radio stops, if before the planned end. The flight plan knows the planned end only.
     radio_end: dt.datetime | None = None
+    # Name of what disturbs the pass in a conducted run (conduct/). The proxy does not read it.
+    disturbance: str | None = None
 
     @property
     def stop(self) -> dt.datetime:
@@ -132,6 +134,8 @@ class Pass:
         }
         if self.radio_end is not None:
             data["radio_end"] = self.radio_end.isoformat()
+        if self.disturbance is not None:
+            data["disturbance"] = self.disturbance
         return data
 
 
@@ -279,7 +283,12 @@ def parse_passes(data: Any) -> list[Pass]:
         loop = item.get("loop", "open")
         if loop not in LOOPS:
             raise ConfigError(f"{where}.loop: expected one of {', '.join(LOOPS)}")
-        passes.append(Pass(name, kind, times[0], times[1], loop, times[2]))
+        disturbance = item.get("disturbance")
+        if disturbance is not None and (
+            not isinstance(disturbance, str) or not NAME.fullmatch(disturbance)
+        ):
+            raise ConfigError(f"{where}.disturbance: expected letters, digits, '.', '_' and '-'")
+        passes.append(Pass(name, kind, times[0], times[1], loop, times[2], disturbance))
     return passes
 
 
